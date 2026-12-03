@@ -84,6 +84,15 @@ http://网关地址/report/v3/api-docs
 
 新增微服务时，在 Nacos 远程 `gateway-spring.yaml` 同步增加业务路由和 `springdoc.swagger-ui.urls` 条目，不再维护本地聚合配置。
 
+## 内部 HTTP mTLS（1.4.0 起）
+
+服务身份第二期：网关引入 `com:fleet-identity`（不依赖 utils 与 Servlet），模式跟随 Nacos `FLEET_SECURITY/fleet-security-policy.yaml` 的 `fleet.security.http.mode`（必需导入，读不到就启动失败）。
+
+- 主端口 7100 是浏览器入口，保持明文（`fleet.security.http.server-tls: false`）。
+- 转发到各服务：HTTP 启动模式不是 off 时，转发用的 HttpClient 出示网关证书（`spiffe://github-dev/gateway`，进程内续期），按路由本身 `lb://<服务>` 的稳定服务名核对上游证书身份（灰度实例也出示稳定身份）；不符或不是 TLS 时请求不发出、回 502，记 `fleet.http.identity.decisions{side=client, reason=server_mismatch}`。
+- 独立管理端口 17100 改 HTTPS（网关证书，客户端证书可选），按管理路由只许 `prometheus`、`dev-tools`：strict 下其他身份或没证书回 403，permissive 只记“本该拒绝”；`actuatorReq` 运维令牌照旧。
+- 网关的身份文件与 AppRole 凭据在私有目录，三个环境变量见 `kellen-workspace/docs/service-environment.md`。
+
 ## Nacos 配置
 
 核心路由配置只保存在 Nacos 远程配置中心：

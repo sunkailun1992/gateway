@@ -26,3 +26,11 @@ spring:
             # Gateway 内置 Netty HTTP Client 解析后端响应起始行的最大长度。
             # 不是请求体、Header 或上传大小限制；用于避免异常长响应状态行触发 TooLongHttpLineException。
             max-initial-line-length: 16KB
+
+# 服务身份第二期（内部 HTTP mTLS）：模式与白名单在 Nacos FLEET_SECURITY；网关的主端口 7100 是浏览器入口，保持明文，
+# 只有独立管理端口与转发到各服务的出站走双向 TLS。
+fleet:
+  security:
+    http:
+      # 主端口不上 TLS（只有网关这样设）。
+      server-tls: false

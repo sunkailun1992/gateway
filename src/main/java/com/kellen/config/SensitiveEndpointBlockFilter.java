@@ -1,7 +1,15 @@
 package com.kellen.config;
 
+import com.kellen.security.http.HttpAccessDecision;
+import com.kellen.security.http.HttpAccessPolicy;
+import com.kellen.security.http.HttpIdentityDecisions;
+import com.kellen.security.http.HttpSecurityPolicy;
+import com.kellen.security.identity.SecurityMode;
+import com.kellen.security.identity.SecurityStartupModes;
+import com.kellen.security.identity.SpiffeId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.autoconfigure.web.server.ManagementPortType;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -10,6 +18,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.server.PathContainer;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
+import org.springframework.http.server.reactive.SslInfo;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
@@ -21,9 +30,11 @@ import java.net.SocketAddress;
 import java.util.concurrent.atomic.AtomicReference;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -60,10 +71,14 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
     private final boolean prodProfile;
     private final Environment environment;
 
-    public SensitiveEndpointBlockFilter(GatewayExposureProperties properties, Environment environment) {
+    private final HttpAccessPolicy accessPolicy;
+
+    public SensitiveEndpointBlockFilter(GatewayExposureProperties properties, Environment environment,
+                                        ObjectProvider<HttpAccessPolicy> accessPolicy) {
         this.properties = properties;
         this.environment = environment;
         this.prodProfile = environment.matchesProfiles("prod");
+        this.accessPolicy = accessPolicy.getIfAvailable();
     }
 
     @Override
@@ -108,8 +123,23 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
         }
     }
 
-    /** 独立管理服务器只允许探活和受令牌保护的 GET Prometheus；不受远程 exposure=* 扩大。 */
+    /**
+     * 独立管理服务器只允许探活和受令牌保护的 GET Prometheus；不受远程 exposure=* 扩大。内部 HTTP 的安全模式不是 off 时先按管理路由核对
+     * 调用方证书身份（只许 prometheus、dev-tools）：strict 回 403，permissive 记“本该拒绝”后照常往下走；运维令牌照旧。
+     */
     private Mono<Void> managementRequest(ServerWebExchange exchange, WebFilterChain chain) {
+        if (accessPolicy != null && SecurityStartupModes.of("http").orElse(SecurityMode.OFF) != SecurityMode.OFF) {
+            HttpAccessDecision decision = accessPolicy.check(HttpSecurityPolicy.MANAGEMENT_ROUTE, peer(exchange.getRequest()));
+            if (decision.allowed()) {
+                HttpIdentityDecisions.record("server", decision, "allowed");
+            } else if (accessPolicy.effectiveMode() == SecurityMode.STRICT) {
+                HttpIdentityDecisions.record("server", decision, "rejected");
+                exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+                return exchange.getResponse().setComplete();
+            } else {
+                HttpIdentityDecisions.record("server", decision, "would_reject");
+            }
+        }
         String base = environment.getProperty("management.endpoints.web.base-path", "/actuator");
         if ("/".equals(base)) base = "";
         String path = exchange.getRequest().getPath().pathWithinApplication().value();
@@ -136,6 +166,13 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
             return exchange.getResponse().setComplete();
         }
         return chain.filter(exchange);
+    }
+
+    /** 管理端口 TLS 握手验过的客户端证书身份；没出示为空。 */
+    private static Optional<SpiffeId> peer(ServerHttpRequest request) {
+        SslInfo ssl = request.getSslInfo();
+        X509Certificate[] chain = ssl == null ? null : ssl.getPeerCertificates();
+        return chain == null || chain.length == 0 ? Optional.empty() : SpiffeId.fromCertificate(chain[0]);
     }
 
     private static boolean containsSequence(List<String> path, List<String> sequence) {

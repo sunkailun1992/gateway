@@ -17,6 +17,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class SensitiveEndpointBlockFilterTest {
 
+    /** 不带内部 HTTP 策略（HTTP 模式 off 时的形态）。 */
+    private static final org.springframework.beans.factory.ObjectProvider<com.kellen.security.http.HttpAccessPolicy> NO_POLICY =
+            new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                    .getBeanProvider(com.kellen.security.http.HttpAccessPolicy.class);
+
     @Test
     void apiDocsBlockedByDefaultUnderProdProfile() {
         Outcome outcome = request("/report/v3/api-docs", null, "prod");
@@ -43,7 +48,7 @@ class SensitiveEndpointBlockFilterTest {
 
     @Test void encodedCustomManagementBaseCannotBypassPublicBlock() {
         MockEnvironment environment = new MockEnvironment().withProperty("management.endpoints.web.base-path", "/ops");
-        SensitiveEndpointBlockFilter filter = new SensitiveEndpointBlockFilter(new GatewayExposureProperties(), environment);
+        SensitiveEndpointBlockFilter filter = new SensitiveEndpointBlockFilter(new GatewayExposureProperties(), environment, NO_POLICY);
         for (String path : new String[]{"/%6fps/prometheus", "/report/ops/prometheus", "/report/%6fps/prometheus"}) {
             MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.method(org.springframework.http.HttpMethod.GET, java.net.URI.create(path)));
             AtomicBoolean forwarded = new AtomicBoolean();
@@ -58,7 +63,7 @@ class SensitiveEndpointBlockFilterTest {
         properties.setApiDocsEnabled(apiDocsEnabled);
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles(profile);
-        SensitiveEndpointBlockFilter filter = new SensitiveEndpointBlockFilter(properties, environment);
+        SensitiveEndpointBlockFilter filter = new SensitiveEndpointBlockFilter(properties, environment, NO_POLICY);
 
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.method(org.springframework.http.HttpMethod.GET, java.net.URI.create(path)));
         AtomicBoolean forwarded = new AtomicBoolean();
