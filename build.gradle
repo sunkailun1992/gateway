@@ -28,7 +28,7 @@ ext {
     springdocVersion = '3.1.1'
     rpcApiVersion = '1.0.9'
     fleetObservabilityVersion = '0.1.4'
-    fleetIdentityVersion = '1.0.0'
+    fleetIdentityVersion = '1.0.1'
 }
 /**
  * 编码规则
