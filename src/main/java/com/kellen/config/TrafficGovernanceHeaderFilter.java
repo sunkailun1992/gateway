@@ -16,13 +16,20 @@ import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-/** 在路由匹配前移除客户端提供的流量治理头。 */
+/** 在路由匹配前移除客户端提供的流量治理头与事务令牌头。 */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
 public class TrafficGovernanceHeaderFilter implements WebFilter {
 
     static final String CANARY_GRANTS_ATTRIBUTE =
             TrafficGovernanceHeaderFilter.class.getName() + ".canaryGrants";
+
+    /**
+     * 事务令牌头（服务身份第三期），照抄 utils 的 {@code com.kellen.security.txn.TxnTokens#HTTP_HEADER}：网关不依赖 utils。
+     * 事务令牌只由服务向令牌服务申请、在服务之间传递；客户端带进来的不转发，不分路由，也不看流量治理开关与灰度授权。
+     * {@link HttpHeaders} 的头名不分大小写，删一次就删掉全部写法。
+     */
+    static final String TXN_TOKEN_HEADER = "Txn-Token";
 
     private static final List<String> GRAY_HEADERS = List.of(
             "X-Canary-Tag", "X-Canary-Weight", "canary.tag", "traffic.weight",
@@ -48,6 +55,7 @@ public class TrafficGovernanceHeaderFilter implements WebFilter {
         }
 
         ServerHttpRequest mutatedRequest = request.mutate().headers(headers -> {
+            headers.remove(TXN_TOKEN_HEADER);
             GRAY_HEADERS.forEach(headers::remove);
             removeDefaultHeaders(headers, config);
             removeConfiguredHeader(headers, config.getCanaryTagHeader());

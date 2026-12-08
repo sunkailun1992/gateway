@@ -10,7 +10,7 @@ plugins {
  * 项目基础信息
  */
 group = 'com.gateway'
-version = '1.4.0'
+version = '1.4.1'
 description = 'gateway'
 
 def privateMavenUrl = providers.gradleProperty('privateMavenUrl')
@@ -28,7 +28,7 @@ ext {
     springdocVersion = '3.1.1'
     rpcApiVersion = '1.0.9'
     fleetObservabilityVersion = '0.1.5'
-    fleetIdentityVersion = '1.0.2'
+    fleetIdentityVersion = '1.0.3'
 }
 /**
  * 编码规则

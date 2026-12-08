@@ -93,6 +93,10 @@ http://网关地址/report/v3/api-docs
 - 独立管理端口 17100 改 HTTPS（网关证书，客户端证书可选），按管理路由只许 `prometheus`、`dev-tools`：strict 下其他身份或没证书回 403，permissive 只记“本该拒绝”；`actuatorReq` 运维令牌照旧。
 - 网关的身份文件与 AppRole 凭据在私有目录，三个环境变量见 `kellen-workspace/docs/service-environment.md`。
 
+## 事务令牌头（1.4.1 起）
+
+服务身份第三期：网关在路由匹配前删掉所有入站请求的 `Txn-Token` 头（`TrafficGovernanceHeaderFilter`；不分大小写、不分路由，也不看流量治理开关与灰度授权）。事务令牌只由服务向令牌服务申请、在服务之间传递，客户端带进来的一律不转发；浏览器与工具照旧带访问令牌。`com:fleet-identity` 升到 1.0.3，CI 固定到 utils 发布提交 a1acfe7。
+
 ## Nacos 配置
 
 核心路由配置只保存在 Nacos 远程配置中心：
