@@ -7,8 +7,8 @@
 - 服务名：`gateway`
 - 默认端口：`7100`
 - Java 版本：`21`
-- Spring Boot：`4.0.9`
-- Spring Cloud：`2025.1.4`
+- Spring Boot：`4.1.3`
+- Spring Cloud：`2025.1.5`
 - Spring Cloud Alibaba：`2025.1.0.0`
 - Nacos Client：`3.3.0`
 - Gradle Wrapper：`9.9.1`
@@ -96,6 +96,10 @@ http://网关地址/report/v3/api-docs
 ## 事务令牌头（1.4.1 起）
 
 服务身份第三期：网关在路由匹配前删掉所有入站请求的 `Txn-Token` 头（`TrafficGovernanceHeaderFilter`；不分大小写、不分路由，也不看流量治理开关与灰度授权）。事务令牌只由服务向令牌服务申请、在服务之间传递，客户端带进来的一律不转发；浏览器与工具照旧带访问令牌。`com:fleet-identity` 升到 1.0.3，CI 固定到 utils 发布提交 a1acfe7。
+
+## Spring Boot 4.1（1.4.2 起）
+
+升 Spring Boot 4.1.3、Spring Cloud 2025.1.5（4.0.x 的免费支持 2026-12-31 结束），`com:fleet-identity` 升到 1.1.0（只为发布 POM 换基线，class 与 1.0.3 相同），CI 固定到 utils 2.3.0 的发布提交。本服务代码不变。回滚：退回 1.4.1（Boot 4.0.9、fleet-identity 1.0.3）。
 
 ## Nacos 配置
 
