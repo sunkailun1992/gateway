@@ -49,7 +49,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "fleet.security.http.mode=permissive", "fleet.security.http.server-tls=false",
         "spring.autoconfigure.exclude=com.kellen.security.identity.FleetWorkloadIdentityAutoConfiguration",
         "traffic.governance.canary.enabled=true", "spring.cloud.gateway.server.webflux.loadbalancer.use404=true",
-        "spring.cloud.loadbalancer.cache.enabled=false"
+        "spring.cloud.loadbalancer.cache.enabled=false", "fleet.resilience.mode=enforce"
 })
 @ActiveProfiles("exposure-it")
 class GatewayUpstreamMtlsTest {
@@ -63,6 +63,9 @@ class GatewayUpstreamMtlsTest {
     private static final TlsUpstream AI_CANARY = TlsUpstream.start(PKI, "ai");
 
     private static final TlsUpstream WRONG = TlsUpstream.start(PKI, "rag");
+
+    /** 证书由另一个根签发，网关不信任。 */
+    private static final TlsUpstream UNTRUSTED = TlsUpstream.start(PKI.otherRoot(), "mcp");
 
     private static final String BEARER = "Bearer " + FakeKeycloak.get().bearerToken();
 
@@ -85,10 +88,12 @@ class GatewayUpstreamMtlsTest {
         registry.add(discovery + "ai[0].uri", AI::uri);
         registry.add(discovery + "ai-canary-blue[0].uri", AI_CANARY::uri);
         registry.add(discovery + "report[0].uri", WRONG::uri);
+        registry.add(discovery + "mcp[0].uri", UNTRUSTED::uri);
         registry.add("traffic.governance.canary.signing-key", () -> SIGNING_KEY);
         registry.add("traffic.governance.canary.routes.ai.blue", () -> "ai-canary-blue");
         route(registry, 0, "ai", "/api/ai/**", "lb://ai");
         route(registry, 1, "report", "/report/**", "lb://report");
+        route(registry, 2, "mcp", "/mcp/**", "lb://mcp");
     }
 
     private static void route(DynamicPropertyRegistry registry, int index, String id, String path, String uri) {
@@ -104,6 +109,7 @@ class GatewayUpstreamMtlsTest {
         AI.stop();
         AI_CANARY.stop();
         WRONG.stop();
+        UNTRUSTED.stop();
         SecurityStartupModes.resetForTests();
     }
 
@@ -112,6 +118,7 @@ class GatewayUpstreamMtlsTest {
         AI.clear();
         AI_CANARY.clear();
         WRONG.clear();
+        UNTRUSTED.clear();
         Metrics.globalRegistry.add(registry);
         client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, BEARER).responseTimeout(Duration.ofSeconds(15)).build();
@@ -143,6 +150,29 @@ class GatewayUpstreamMtlsTest {
                 "result", "rejected", "reason", "server_mismatch").counter();
         assertThat(mismatches).isNotNull();
         assertThat(mismatches.count()).isEqualTo(1.0);
+    }
+
+    /** 身份不符是网关自己拒绝，请求没有发出，不计入熔断：连续 6 次都照样核对、回 502，熔断没有打开。 */
+    @Test
+    void aWrongIdentityIsNotCounted() {
+        for (int i = 0; i < 6; i++) {
+            client.get().uri("/report/x").exchange().expectStatus().isEqualTo(502);
+        }
+
+        assertThat(WRONG.requestCount()).isZero();
+    }
+
+    /** 上游证书不受信任：回 502 JSON，不计入熔断（计划补充 12），连续 6 次都照样握手。 */
+    @Test
+    void anUntrustedCertificateAnswers502AndIsNotCounted() {
+        for (int i = 0; i < 6; i++) {
+            client.get().uri("/mcp/x").exchange()
+                    .expectStatus().isEqualTo(502)
+                    .expectHeader().doesNotExist(HttpHeaders.RETRY_AFTER)
+                    .expectBody().jsonPath("$.code").isEqualTo("C0001");
+        }
+
+        assertThat(UNTRUSTED.requestCount()).isZero();
     }
 
     @Test

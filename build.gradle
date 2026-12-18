@@ -28,7 +28,8 @@ ext {
     springdocVersion = '3.1.1'
     rpcApiVersion = '1.0.9'
     fleetObservabilityVersion = '0.1.5'
-    fleetIdentityVersion = '1.1.0'
+    fleetIdentityVersion = '1.2.0'
+    fleetResilienceVersion = '1.0.0'
 }
 /**
  * 编码规则
@@ -109,6 +110,8 @@ dependencies {
     implementation "com:fleet-observability:${fleetObservabilityVersion}"
     // 服务身份核心（不依赖 Dubbo 与 Servlet）：网关出站 mTLS、管理端口 HTTPS 与调用方核对（服务身份第二期）。
     implementation "com:fleet-identity:${fleetIdentityVersion}"
+    // 服务间熔断（服务韧性设计稿）：按上游服务与泳道熔断，档位与阈值来自 Nacos traffic-governance.yaml，与各服务共用一套。
+    implementation "com:fleet-resilience:${fleetResilienceVersion}"
     implementation 'com.alibaba.cloud:spring-cloud-starter-alibaba-nacos-discovery'
     implementation 'com.alibaba.cloud:spring-cloud-starter-alibaba-nacos-config'
     implementation 'org.springframework.cloud:spring-cloud-starter-gateway-server-webflux'
