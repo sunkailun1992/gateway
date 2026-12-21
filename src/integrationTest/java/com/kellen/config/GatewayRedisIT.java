@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -29,7 +30,9 @@ import reactor.netty.resources.ConnectionProvider;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -40,7 +43,8 @@ import static org.awaitility.Awaitility.await;
  *
  * <p>与线上同一套：命令超时 1 秒、连接 2 秒（Nacos {@code redis.yaml}）；缺省过滤器按 Nacos {@code gateway-spring.yaml} 的顺序与参数
  * （每秒补充 10 个、容量 20、每个请求 1 个，按 {@code #{@userKeyResolver}} 计数，超过限流抛 429 交给统一出错处理），后面接
- * {@code TokenRelay} 与去掉 Cookie。请求带假 Keycloak 签的 Bearer 令牌，每个用例用自己的令牌主体，额度互不影响。</p>
+ * {@code TokenRelay} 与去掉 Cookie。请求带假 Keycloak 签的 Bearer 令牌，每个用例用自己的令牌主体，额度互不影响。限流按 Redis 的整秒补令牌，
+ * 超限的用例按发前发后读到的 Redis 时间算最多放行多少（{@link #overflow(String)}），结论不随发得快慢变。</p>
  *
  * <p>Redis 出故障时，限流取不到结果回 503 {@code C0230}（不放行，上游收不到请求），读不到会话同样回 503；两种按来源计数，
  * 告警 {@code FleetGatewayRedisUnavailable} 看的就是这个计数器。每个用例开始先等一个请求通过（前一个用例的故障去掉后，
@@ -53,8 +57,8 @@ import static org.awaitility.Awaitility.await;
         "spring.data.redis.timeout=1s", "spring.data.redis.connect-timeout=2s",
         "spring.cloud.gateway.server.webflux.filter.request-rate-limiter.throw-on-limit=true",
         "spring.cloud.gateway.server.webflux.default-filters[0].name=RequestRateLimiter",
-        "spring.cloud.gateway.server.webflux.default-filters[0].args[redis-rate-limiter.replenishRate]=10",
-        "spring.cloud.gateway.server.webflux.default-filters[0].args[redis-rate-limiter.burstCapacity]=20",
+        "spring.cloud.gateway.server.webflux.default-filters[0].args[redis-rate-limiter.replenishRate]=" + GatewayRedisIT.REPLENISH_RATE,
+        "spring.cloud.gateway.server.webflux.default-filters[0].args[redis-rate-limiter.burstCapacity]=" + GatewayRedisIT.CAPACITY,
         "spring.cloud.gateway.server.webflux.default-filters[0].args[redis-rate-limiter.requestedTokens]=1",
         "spring.cloud.gateway.server.webflux.default-filters[0].args[key-resolver]=#{@userKeyResolver}",
         "spring.cloud.gateway.server.webflux.default-filters[1]=TokenRelay",
@@ -63,8 +67,17 @@ import static org.awaitility.Awaitility.await;
 @Testcontainers(disabledWithoutDocker = true)
 class GatewayRedisIT {
 
-    /** 一口气发的请求数：超过令牌桶容量 20 一倍，发完之前补充的令牌远不够。 */
-    private static final int BURST = 40;
+    /** 令牌桶容量，与 Nacos {@code gateway-spring.yaml} 的 {@code burstCapacity} 一致（类上的注解要用，不能是 private）。 */
+    static final int CAPACITY = 20;
+
+    /** 每秒补充的令牌数，与 Nacos {@code gateway-spring.yaml} 的 {@code replenishRate} 一致（类上的注解要用）。 */
+    static final int REPLENISH_RATE = 10;
+
+    /** 一轮同时发出的请求数：令牌桶容量的两倍。 */
+    private static final int BURST = 2 * CAPACITY;
+
+    /** 最多发几轮：正常一轮就比令牌桶能放行的多；发满还不够，说明网关每秒处理不到 {@value #REPLENISH_RATE} 个请求。 */
+    private static final int MAX_ROUNDS = 5;
 
     /** 不到容量的一批请求：额度没被别人用掉时应全部放行。 */
     private static final int WITHIN_CAPACITY = 10;
@@ -94,6 +107,9 @@ class GatewayRedisIT {
 
     @Autowired
     private MeterRegistry meters;
+
+    @Autowired
+    private ReactiveStringRedisTemplate redisTemplate;
 
     private ConnectionProvider connections;
 
@@ -137,19 +153,22 @@ class GatewayRedisIT {
 
     @Test
     void aBurstBeyondTwentyIsLimited() {
-        List<ResponseEntity<String>> answers = burst(bearer(), BURST);
+        Overflow overflow = overflow(bearer());
 
-        report("同一用户一口气 " + BURST + " 个请求，" + limited(answers) + " 个回 429");
-        assertThat(answers).extracting(answer -> answer.getStatusCode().value()).containsOnly(200, 429);
-        assertThat(answers).filteredOn(answer -> answer.getStatusCode().value() == 429).allSatisfy(GatewayRedisIT::isLimited);
+        report("同一用户同时发 " + overflow.sent() + " 个请求，跨过 " + overflow.seconds() + " 个整秒，" + overflow.limited() + " 个回 429");
+        assertThat(overflow.answers()).extracting(answer -> answer.getStatusCode().value()).containsOnly(200, 429);
+        assertThat(overflow.passed()).as("令牌桶最多放行 %s + %s × 跨过的整秒数，多发的都回 429", CAPACITY, REPLENISH_RATE)
+                .isLessThanOrEqualTo(overflow.allowedAtMost());
+        assertThat(overflow.answers()).filteredOn(answer -> answer.getStatusCode().value() == 429).allSatisfy(GatewayRedisIT::isLimited);
     }
 
     @Test
     void twoUsersHaveTheirOwnQuota() {
-        List<ResponseEntity<String>> first = burst(bearer(), BURST);
+        Overflow first = overflow(bearer());
         List<ResponseEntity<String>> second = burst(bearer(), WITHIN_CAPACITY);
 
-        assertThat(first).as("甲用完了额度").extracting(answer -> answer.getStatusCode().value()).contains(429);
+        report("甲发 " + first.sent() + " 个，" + first.limited() + " 个回 429；乙接着发 " + WITHIN_CAPACITY + " 个");
+        assertThat(first.limited()).as("甲用完了额度").isPositive();
         assertThat(second).as("乙有自己的一份额度").extracting(answer -> answer.getStatusCode().value()).containsOnly(200);
     }
 
@@ -248,6 +267,37 @@ class GatewayRedisIT {
                 .accept(MediaType.APPLICATION_JSON).exchangeToMono(response -> response.toEntity(String.class)).block();
     }
 
+    /**
+     * 同一用户一轮一轮同时发请求，直到发出的比令牌桶最多能放行的还多。
+     *
+     * <p>限流脚本用 Redis 的时间补令牌，只取整秒（{@code redis.call('TIME')[1]}）：每跨过一个整秒补 {@value #REPLENISH_RATE} 个，
+     * 补多少只看跨过几个整秒。一轮请求拖过 1 秒、跨过两个整秒，令牌桶连补两次，{@value #BURST} 个都可能放行，一个 429 都没有。
+     * 所以发之前、每轮发完各读一次 Redis 的时间：令牌桶最多放行 {@value #CAPACITY} + {@value #REPLENISH_RATE} × 跨过的整秒数，
+     * 发出的比这个数多，就一定有请求回 429。正常一轮就够。</p>
+     */
+    private Overflow overflow(String bearer) {
+        long first = redisSecond();
+        List<ResponseEntity<String>> answers = new ArrayList<>();
+        Overflow overflow;
+        int rounds = 0;
+        do {
+            answers.addAll(burst(bearer, BURST));
+            rounds++;
+            overflow = new Overflow(answers, redisSecond() - first);
+        } while (overflow.sent() <= overflow.allowedAtMost() && rounds < MAX_ROUNDS);
+        assertThat(overflow.sent()).as("发了 %s 轮还不比令牌桶能放行的多：网关每秒处理不到 %s 个请求", rounds, REPLENISH_RATE)
+                .isGreaterThan(overflow.allowedAtMost());
+        return overflow;
+    }
+
+    /** Redis 当前时间的整秒数，与限流脚本取的一样。 */
+    private long redisSecond() {
+        Long second = redisTemplate.execute(connection -> connection.serverCommands().time(TimeUnit.SECONDS)).single()
+                .block(Duration.ofSeconds(5));
+        assertThat(second).as("Redis 的时间").isNotNull();
+        return second;
+    }
+
     /** 同时发出 {@code count} 个请求，等全部回来。 */
     private List<ResponseEntity<String>> burst(String bearer, int count) {
         return Flux.range(0, count)
@@ -287,10 +337,6 @@ class GatewayRedisIT {
         assertThat(JsonPath.<String>read(answer.getBody(), "$.code")).isEqualTo("C0230");
     }
 
-    private static long limited(List<ResponseEntity<String>> answers) {
-        return answers.stream().filter(answer -> answer.getStatusCode().value() == 429).count();
-    }
-
     /** Redis 不可用的计数（启动时就以 0 登记）。 */
     private double unavailable(String source) {
         Counter counter = meters.find(REDIS_UNAVAILABLE).tag("source", source).counter();
@@ -305,6 +351,35 @@ class GatewayRedisIT {
 
     private static Duration since(long startedNanos) {
         return Duration.ofNanos(System.nanoTime() - startedNanos);
+    }
+
+    /** 同一用户发出的请求与回答，以及这期间 Redis 跨过的整秒数。 */
+    private record Overflow(List<ResponseEntity<String>> answers, long seconds) {
+
+        private Overflow {
+            answers = List.copyOf(answers);
+        }
+
+        long sent() {
+            return answers.size();
+        }
+
+        /** 令牌桶最多放行的数：开始至多是满的，每跨过一个整秒至多补满一次的量。 */
+        long allowedAtMost() {
+            return CAPACITY + REPLENISH_RATE * seconds;
+        }
+
+        long passed() {
+            return count(200);
+        }
+
+        long limited() {
+            return count(429);
+        }
+
+        private long count(int status) {
+            return answers.stream().filter(answer -> answer.getStatusCode().value() == status).count();
+        }
     }
 
     /** 在代理上加一种故障。 */
