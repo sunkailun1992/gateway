@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 测试用的假 Keycloak（github-dev 域）：MockWebServer 提供发现文档、JWKS、令牌端点与用户信息端点，令牌用测试 RSA 密钥签名。
- * 授权端点与注销端点由浏览器访问，网关不调用，测试只核对网关给出的跳转地址。整个测试 JVM 共用一个实例。
+ * 授权端点与注销端点由浏览器访问，网关不调用，测试只核对网关给出的跳转地址。整个测试 JVM 共用一个实例；单元测试与容器测试共用（测试夹具源码集）。
  *
  * <p>令牌端点：授权码只认 {@link #CODE}，必须带 PKCE 的 code_verifier 与 client_secret_basic 认证；刷新令牌不轮换
  * （与 github-dev 域的 revoke_refresh_token=false 一致），同一个刷新令牌可以并发重复使用。</p>
@@ -153,6 +153,16 @@ public final class FakeKeycloak {
      */
     public String bearerToken(String audience) {
         return sign(bearerClaims(audience), JWSAlgorithm.RS256);
+    }
+
+    /**
+     * 指定令牌主体（{@code sub}）的有效 Bearer 访问令牌，受众 {@code github-api}：用来区分不同的用户。
+     *
+     * @param subject 令牌主体
+     * @return 令牌原文
+     */
+    public String bearerTokenFor(String subject) {
+        return sign(new JWTClaimsSet.Builder(bearerClaims("github-api")).subject(subject).build(), JWSAlgorithm.RS256);
     }
 
     /**

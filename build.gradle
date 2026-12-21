@@ -3,6 +3,8 @@
  */
 plugins {
     id 'java'
+    // 测试夹具（src/testFixtures）：假 Keycloak、假后端，单元测试与容器测试共用。
+    id 'java-test-fixtures'
     id 'org.springframework.boot' version '4.1.3'
     id 'io.spring.dependency-management' version '1.1.7'
 }
@@ -10,7 +12,7 @@ plugins {
  * 项目基础信息
  */
 group = 'com.gateway'
-version = '1.4.2'
+version = '1.5.0'
 description = 'gateway'
 
 def privateMavenUrl = providers.gradleProperty('privateMavenUrl')
@@ -30,6 +32,7 @@ ext {
     fleetObservabilityVersion = '0.1.5'
     fleetIdentityVersion = '1.2.0'
     fleetResilienceVersion = '1.0.0'
+    fleetTestSupportVersion = '1.1.0'
 }
 /**
  * 编码规则
@@ -82,6 +85,49 @@ test {
     useJUnitPlatform()
     doFirst { systemProperty 'fleet.test.classpath', sourceSets.test.runtimeClasspath.asPath }
 }
+
+/**
+ * 容器集成测试（src/integrationTest）：中间件只在 CI 上用 Testcontainers 起临时容器，本机没有 Docker 时整类跳过，
+ * CI 的汇总检查不许有跳过。容器与测试凭据来自 utils 的子制品 fleet-test-support。
+ */
+testing {
+    suites {
+        integrationTest(JvmTestSuite) {
+            useJUnitJupiter()
+            dependencies {
+                implementation project()
+                implementation testFixtures(project())
+                // SharedRedis：Redis 前面挡一个 Toxiproxy，造卡住与断开。
+                implementation "com:fleet-test-support:${fleetTestSupportVersion}"
+            }
+            targets {
+                all {
+                    testTask.configure {
+                        maxParallelForks = 1 // 同一个 JVM 里共用容器，测试类一个一个跑。
+                        shouldRunAfter(tasks.named('test'))
+                        // 每次都实际起容器跑：本仓库开着构建缓存（gradle.properties），不判 UP-TO-DATE，也不从构建缓存回放
+                        // （回放出来的是上次的报告，计数照样全绿；CI 的汇总检查见到早于检出的报告会判失败）。与 utils 一致。
+                        outputs.upToDateWhen { false }
+                        // 测试用 System.out 打的实测值（以“实测 ”开头的行，如 Redis 卡住后多久回 503）转到构建日志，与 utils 一致：
+                        // 测试报告只在失败时上传，成功时 CI 日志里也要看得到。其余标准输出照旧只进报告。
+                        onOutput { descriptor, event ->
+                            if (event.message.startsWith('实测 ')) {
+                                logger.lifecycle(event.message.stripTrailing())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+configurations {
+    integrationTestImplementation.extendsFrom testImplementation
+    integrationTestRuntimeOnly.extendsFrom testRuntimeOnly
+}
+
+tasks.named('check') { dependsOn testing.suites.integrationTest }
 
 dependencyManagement {
     imports {
@@ -139,4 +185,10 @@ dependencies {
     // 测试证书与身份来源替身（TestPki、FakeIdentitySource）。
     testImplementation "com:fleet-identity:${fleetIdentityVersion}:test-fixtures"
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // 测试夹具：假 Keycloak（MockWebServer 加 Nimbus 签令牌）与假后端（JDK 自带 HTTP 服务器）按动态属性接进网关。
+    // Nimbus 经 Spring Security 的 JOSE 模块引入，版本与网关运行时校验令牌用的一致。
+    testFixturesImplementation 'com.squareup.okhttp3:mockwebserver'
+    testFixturesImplementation 'org.springframework.security:spring-security-oauth2-jose'
+    testFixturesImplementation 'org.springframework:spring-test'
+    testFixturesImplementation 'org.springframework:spring-web'
 }

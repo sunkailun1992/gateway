@@ -18,6 +18,7 @@ jobs:
   build-test-security:
     name: Build, Test, and Security Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -43,16 +44,17 @@ jobs:
           echo ".ci-rpc-api/" >> .git/info/exclude
           echo ".ci-utils/" >> .git/info/exclude
 
-      - name: Checkout observability dependency
+      - name: Checkout utils dependency
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sunkailun1992/utils
-          ref: c84bf06014f0ae54c2267ff9f52a4254531e5a3d # utils 2.3.0: fleet-observability 0.1.5 / fleet-identity 1.1.0 / privacy extension 0.1.3
+          # Match the exact fleet module versions in build.gradle when utils main advances.
+          ref: 30965267b1673fa5d496f0d70653ee46c685954f # utils 2.5.0: fleet-observability 0.1.5 / fleet-identity 1.2.0 / fleet-resilience 1.0.0 / fleet-test-support 1.1.0 / privacy extension 0.1.3
           path: .ci-utils
 
-      - name: Publish observability and identity modules to Maven Local
+      - name: Publish fleet modules to Maven Local
         working-directory: .ci-utils
-        run: ./gradlew -q :fleet-observability:publishToMavenLocal :fleet-identity:publishToMavenLocal
+        run: ./gradlew -q :fleet-observability:publishToMavenLocal :fleet-identity:publishToMavenLocal :fleet-resilience:publishToMavenLocal :fleet-test-support:publishToMavenLocal
 
       - name: Publish rpc-api to Maven Local
         working-directory: .ci-rpc-api
@@ -80,6 +82,25 @@ jobs:
           FLEET_TEST_AGENT: ${{ runner.temp }}/gateway-agent/opentelemetry-javaagent-2.33.1.jar
           FLEET_TEST_PRIVACY: ${{ runner.temp }}/gateway-agent/fleet-privacy-extension-0.1.3.jar
         run: ./gradlew test
+
+      # 容器集成测试（src/integrationTest 里的 *IT，连 Testcontainers 起的 Redis，前面挡一个 Toxiproxy）：CI 里必须实际运行。
+      - name: Integration tests
+        run: ./gradlew integrationTest
+
+      # 逐个 IT 类打印计数；缺报告、有跳过（如 Docker 不可用）、零用例或 *IT 放错源码集都判失败。
+      - name: Integration test summary
+        run: python3 scripts/check-integration-tests.py
+
+      # 测试失败时上传测试报告，便于排查；只保留 7 天。
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: |
+            build/reports/tests/
+            build/test-results/
+          retention-days: 7
 
       - name: Secret warning scan
         run: bash scripts/check-secrets.sh

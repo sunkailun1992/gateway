@@ -49,7 +49,7 @@
 
 ## 项目边界
 
-- 网关负责路由、跨域、限流、OpenAPI 文档转发、请求转发，以及 BFF 登录与令牌转发（第5阶段起：Keycloak 授权码加 PKCE 登录、会话存 Spring Session、`TokenRelay` 转发访问令牌、只拒绝未认证请求，见 README「BFF 登录与令牌转发」）。
+- 网关负责路由、跨域、限流、按上游服务熔断与转发超时、OpenAPI 文档转发、请求转发，以及 BFF 登录与令牌转发（第5阶段起：Keycloak 授权码加 PKCE 登录、会话存 Spring Session、`TokenRelay` 转发访问令牌、只拒绝未认证请求，见 README「BFF 登录与令牌转发」）。1.5.0 起限流按登录用户计数，限流或会话用的 Redis 出错时回 503、不放行；超时、熔断、限流与出错时回的 JSON 见 `docs/ai-coding/GATEWAY_CODING_SPEC.md`「超时、熔断与出错响应」。
 - 新增路由、过滤器、Nacos 配置处理或 OpenAPI 文档转发能力时，必须优先沿用 `docs/ai-coding/AI_DESIGN_PATTERN_GUIDE.md` 中的 Gateway Route、Predicate、Filter Chain、Adapter、Configuration Properties 等网关适用模式。
 - 网关必须原样透传带进来的 `Authorization: Bearer <访问令牌>` 等必要请求头；会话请求由 `TokenRelay` 换成 Bearer 头并去掉 `Cookie`。细粒度授权由业务服务按访问令牌与 user 的业务上下文完成。
 - 网关不实现业务级鉴权、字段级授权、租户隔离、业务上下文解析和数据权限；认证只用 Spring Security 的标准 OAuth2 组件，不自写令牌解析或校验。

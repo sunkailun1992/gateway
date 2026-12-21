@@ -24,8 +24,14 @@
 
 ## 外部环境
 
-- 普通 CI 不依赖真实 Nacos 或真实后端服务。
-- 完整网关 E2E 使用独立测试环境或 integration profile。
+- 单元测试（`test`）不连接真实 Nacos、Redis 或后端服务：Keycloak 用 MockWebServer 替身 `FakeKeycloak`，后端用 JDK 自带 HTTP 服务器替身 `StubBackend`。两者放在 `src/testFixtures`（`java-test-fixtures` 插件），单元测试与容器测试共用。
+- 用到中间件的测试一律是 `src/integrationTest` 里以 `IT` 结尾的容器测试，由 utils 的子制品 fleet-test-support 起临时容器，只在 CI 上实际跑；本机没有 Docker 时整类跳过。现有 `GatewayRedisIT`：网关接真实 Redis，中间隔着 Toxiproxy，造超限、卡住、断开与恢复。
+- CI 的汇总检查（`scripts/check-integration-tests.py`，utils 同名脚本的副本，要改先改 utils 再同步，两边 `cmp` 一致）核对每个 `*IT` 类都实际跑了、没有跳过，报告不早于本次检出。`integrationTest` 套件设 `outputs.upToDateWhen { false }`：本仓库开着构建缓存，不设的话会直接回放上次的结果，一个容器都不起也全绿。
+- 不连 NAS，也不需要测试凭据：容器口令与令牌主体由 fleet-test-support 的 `TestSecrets` 随机生成。
+- 涉及网络、并发、超时的容器测试，合入前在分支上用 `workflow_dispatch` 连跑三次，全绿才合（代替本机连续三轮）。
+- 容器测试要留下实测值（例如 Redis 卡住后多久回 503）时，用 `System.out` 打一行以“实测 ”开头的文字：`integrationTest` 只把这类行转到构建日志，CI 成功时也看得到；其余标准输出照旧只进测试报告（报告只在失败时上传）。
+- 完整网关 E2E（真实 Nacos、真实后端服务、真实网关链路）不进 CI，在独立测试环境里做，结果单独记录。
+- 不把测试依赖的真实账号、密钥或生产配置写入仓库。
 
 ## 测试稳定性
 
@@ -41,3 +47,5 @@
 ```bash
 ./gradlew clean test
 ```
+
+`./gradlew clean build` 还会跑 `integrationTest`（`check` 依赖它）；本机没有 Docker 时容器测试整类跳过，以 CI 的汇总检查为准。

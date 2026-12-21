@@ -21,7 +21,8 @@
 - 通过 Nacos Discovery 发现后端服务。
 - 使用 `lb://service-name` 转发到后端服务。
 - 处理浏览器跨域预检请求。
-- 使用 `RequestRateLimiter` 做网关级限流。
+- 使用 `RequestRateLimiter` 做网关级限流：按登录用户计数，没有登录信息时按来源 IP；限流用的 Redis 出错时回 503，不放行。
+- 按上游服务与泳道熔断，转发有连接与等响应头超时，出错统一回 JSON（1.5.0 起，见「服务间熔断与限流」）。
 - 从 Nacos 远程 `logging.yml` 读取日志配置。
 - BFF：浏览器经 Keycloak（`github-dev` 域，授权码加 PKCE）登录，会话存 Spring Session（Redis）；转发时 `TokenRelay` 把会话里的访问令牌换成 `Authorization: Bearer`，并去掉 `Cookie` 头，访问令牌到期用刷新令牌续期。
 - 脚本与工具直接带 Bearer 访问令牌：网关校验签发方、受众（`github-api`、`github-mcp`，以及 ai 经令牌交换调 ai-agent 用的 `github-ai-agent`：AgentCard 登记的调用地址是网关）、有效期与 RS256 后原样转发；各服务仍只认自己的受众。
@@ -49,7 +50,7 @@
 
 ```text
 default-filters（按顺序作用于全部路由）：
-  RequestRateLimiter            Redis 令牌桶限流
+  RequestRateLimiter            Redis 令牌桶限流（按登录用户计数，没登录按来源 IP；Redis 出错回 503）
   TokenRelay                    会话请求：把会话里的访问令牌换成 Bearer 头（Bearer 请求原样）
   RemoveRequestHeader=Cookie    网关会话 Cookie 不进下游
 routes（按 order 匹配，专属路径在 /api/** 兜底前）：
@@ -60,6 +61,10 @@ routes（按 order 匹配，专属路径在 /api/** 兜底前）：
   /api/mcp/**、/.well-known/oauth-protected-resource/** → mcp
   /api/agents/**                                   → ai-agent
   /api/ai-memory/**                                → ai-memory
+  POST /api/ai/chat                                → ai（长接口，等响应头 60 秒）
+  POST /api/rag/documents                          → rag（长接口，590 秒）
+  POST /api/rag/documents/*/validation             → rag（长接口，110 秒）
+  POST /api/rag/graphs/sync                        → rag（长接口，290 秒）
   /api/rag/**                                      → rag
   /api/**                                          → ai
 ```
@@ -100,6 +105,18 @@ http://网关地址/report/v3/api-docs
 ## Spring Boot 4.1（1.4.2 起）
 
 升 Spring Boot 4.1.3、Spring Cloud 2025.1.5（4.0.x 的免费支持 2026-12-31 结束），`com:fleet-identity` 升到 1.1.0（只为发布 POM 换基线，class 与 1.0.3 相同），CI 固定到 utils 2.3.0 的发布提交。本服务代码不变。回滚：退回 1.4.1（Boot 4.0.9、fleet-identity 1.0.3）。
+
+## 服务间熔断与限流（1.5.0 起）
+
+服务韧性设计稿（kellen-workspace `docs/superpowers/specs/2026-12-15-service-resilience-design.md`「网关」一节）的网关部分。新依赖 `com:fleet-resilience:1.0.0`（熔断，与各服务共用一套配置和开关），`com:fleet-identity` 升到 1.2.0，CI 固定到 utils 2.5.0 的发布提交。细则见 `docs/ai-coding/GATEWAY_CODING_SPEC.md`「超时、熔断与出错响应」，新增的键见 `docs/ai-coding/ENVIRONMENT_CONFIG_SPEC.md`。
+
+- **新版要配新的 `gateway-spring.yaml`**：旧模板里的限流键 `ipKeyResolver` 已经没有了，换成 `userKeyResolver`；旧版网关也认不得新模板。上线时先停网关，发布新模板，再启动；回滚时网关版本与模板两样一起退（停网关，恢复上一版 `gateway-spring.yaml` 与 1.4.2，再启动）。
+- 熔断：`GatewayBreakerFilter` 在选实例之后、转发之前，按上游服务与灰度泳道熔断，档位与阈值来自 Nacos `traffic-governance.yaml`（`fleet.resilience.*`，推送后不用重启）。只计连不上、断开、等响应头超时；上游回的 5xx 原样交给客户端。四条长接口（对话、上传、校验、图谱同步）不计入统计、不当试探，只在熔断打开时跟着快速失败。
+- 超时（模板）：连接 2 秒，等响应头缺省 9 秒（页面等 10 秒），长接口在各自路由的元数据里另设。
+- 限流：按登录用户计数（会话与 Bearer 都取令牌主体），没有登录信息时按来源 IP；额度仍按路由分开算。Redis 出错或超时回 503，不放行；触发限流写 `[SECURITY]` 日志，只记限流键的摘要。
+- 出错统一回 JSON：429 `A0501`、Redis 不可用 503 `C0230`、熔断打开 503 `B0220`、没有实例或连不上 503 `C0001`、断开 502 `C0001`、超时 504 `B0100`；429 与 503 带 `Retry-After` 与 `Cache-Control: no-store`。Redis 不可用按来源计数 `fleet.gateway.redis.unavailable{source=rate_limiter|session}`，告警 `FleetGatewayRedisUnavailable` 依赖它。
+- Keycloak：登录注册的发现、Bearer 校验（发现加取公钥）各自整体 5 秒，取公钥连接 2 秒、响应 5 秒；超时按“取不到”处理，登录入口回 503，带令牌的请求回 401。登录回调校验 ID 令牌时取公钥仍用 Spring Security 缺省的 WebClient，不在这个时限里。
+- 测试：第一套容器测试 `GatewayRedisIT`（真实 Redis，中间隔着 Toxiproxy：超限、两个用户各自的额度、卡住、断开、读不出会话、恢复），只在 CI 跑，汇总检查不许跳过；假 Keycloak 与假后端挪到 `src/testFixtures`，单元测试与容器测试共用。
 
 ## Nacos 配置
 

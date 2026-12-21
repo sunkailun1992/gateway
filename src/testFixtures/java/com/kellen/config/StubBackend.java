@@ -16,9 +16,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * 网关集成测试用的假后端：任意路径都返回 200 和 {@code stub:<后端收到的路径>}，并记录收到的路径。
  *
- * <p>被网关拦截的请求不应出现在 {@link #receivedPaths()} 中，以此证明拦截发生在转发之前。</p>
+ * <p>被网关拦截的请求不应出现在 {@link #receivedPaths()} 中，以此证明拦截发生在转发之前。单元测试与容器测试共用（测试夹具源码集）。</p>
  */
-final class StubBackend {
+public final class StubBackend {
 
     private final HttpServer server;
 
@@ -31,7 +31,12 @@ final class StubBackend {
         this.server = server;
     }
 
-    static StubBackend start() {
+    /**
+     * 在回环地址的空闲端口上启动。
+     *
+     * @return 假后端
+     */
+    public static StubBackend start() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             StubBackend backend = new StubBackend(server);
@@ -60,8 +65,10 @@ final class StubBackend {
 
     /**
      * 按线上 {@code gateway-spring.yaml} 的写法注册 report 路由：{@code /report/**} 去掉前缀后转发到假后端。
+     *
+     * @param registry 动态属性
      */
-    void registerReportRoute(DynamicPropertyRegistry registry) {
+    public void registerReportRoute(DynamicPropertyRegistry registry) {
         String route = "spring.cloud.gateway.server.webflux.routes[0]";
         registry.add(route + ".id", () -> "report");
         registry.add(route + ".uri", () -> "http://127.0.0.1:" + server.getAddress().getPort());
@@ -69,37 +76,74 @@ final class StubBackend {
         registry.add(route + ".filters[0]", () -> "RewritePath=/report/(?<segment>.*), /$\\{segment}");
     }
 
-    List<String> receivedPaths() {
+    /**
+     * 收到的路径（去掉网关前缀之后）。
+     *
+     * @return 路径，按收到的先后
+     */
+    public List<String> receivedPaths() {
         return receivedPaths;
     }
 
-    String uri() {
+    /**
+     * 假后端地址。
+     *
+     * @return {@code http://127.0.0.1:<端口>}
+     */
+    public String uri() {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    List<ReceivedRequest> receivedRequests() {
+    /**
+     * 收到的请求（目标与请求头）。
+     *
+     * @return 请求，按收到的先后
+     */
+    public List<ReceivedRequest> receivedRequests() {
         return receivedRequests;
     }
 
-    record ReceivedRequest(String target, HttpHeaders headers) {
+    /**
+     * 收到的一个请求。
+     *
+     * @param target  请求目标（路径加查询串）
+     * @param headers 请求头（只读）
+     */
+    public record ReceivedRequest(String target, HttpHeaders headers) {
     }
 
-    void clear() {
+    /**
+     * 清空记录，恢复缺省的响应头。
+     */
+    public void clear() {
         receivedRequests.clear();
         receivedPaths.clear();
         receivedAuthorizations.clear();
         responseHeaders = Map.of();
     }
 
-    void respondWithHeaders(Map<String, List<String>> headers) {
+    /**
+     * 之后的响应都带上这些头。
+     *
+     * @param headers 响应头
+     */
+    public void respondWithHeaders(Map<String, List<String>> headers) {
         responseHeaders = Map.copyOf(headers);
     }
 
-    List<String> receivedAuthorizations() {
+    /**
+     * 收到的 {@code Authorization} 头。
+     *
+     * @return 头的值，按收到的先后
+     */
+    public List<String> receivedAuthorizations() {
         return receivedAuthorizations;
     }
 
-    void stop() {
+    /**
+     * 停止。
+     */
+    public void stop() {
         server.stop(0);
     }
 }
