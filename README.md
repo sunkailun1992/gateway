@@ -103,7 +103,7 @@ http://网关地址/report/v3/api-docs
 
 ## Nacos 地址不带默认值（1.5.1 起）
 
-去掉 dev、test、prod 三套配置里 Nacos 地址的默认值（原为开发环境 Nacos 的私网地址，公开仓库不该带）：`custom.nacos-ip` 先读 `GITHUB_NACOS_DEV_SERVER_ADDR`、再读 `GITHUB_NACOS_SERVER_ADDR`，两者都缺时启动即失败（Nacos 配置解析报 `illegal URI: http://${GITHUB_NACOS_SERVER_ADDR}/…`），不再静默连到写在仓库里的地址；值由私有引导文件 `config/application-dev.*`、托管启动的 application.properties 或同名环境变量提供。`NacosDevConfigDataOrderTest` 原来核对三套 profile 共用同一个默认地址，现改为核对两个地址变量都没给时三套 profile 都解析失败、Nacos 连接属性拿不到任何写死的 host:port。生产代码与接口不变。回滚：换回上一版 Jar（上一版仍带默认地址）。
+去掉 dev、test、prod 三套配置里 Nacos 地址的默认值（原为开发环境 Nacos 的私网地址，公开仓库不该带）：`custom.nacos-ip` 先读 `GITHUB_NACOS_DEV_SERVER_ADDR`、再读 `GITHUB_NACOS_SERVER_ADDR`，两者都缺时启动即失败（Nacos 配置解析报 `illegal URI: http://${GITHUB_NACOS_SERVER_ADDR}/…`），不再静默连到写在仓库里的地址；值由私有引导文件 `config/application-dev.*`、托管启动的 application.properties 或同名环境变量提供。`NacosDevConfigDataOrderTest` 原来核对三套 profile 共用同一个默认地址，现改为核对两个地址变量都没给时三套 profile 都解析失败、Nacos 连接属性拿不到任何写死的 host:port。生产代码与接口不变。回滚：退回 `1.5.0`（熔断限流那一版，仍带默认地址）。
 
 ## Nacos 配置
 
@@ -146,7 +146,7 @@ curl -sS "http://<NACOS_ADDR>/nacos/v3/client/cs/config?dataId=gateway-spring.ya
 
 启动本地网关：
 
-在 gateway 仓库根目录启动。默认 profile 为 `dev`，Spring Boot 自动读取本机 `config/application-dev.properties` 的五个 `GITHUB_NACOS_*` 连接键；该文件权限为 `0600`，已忽略，不提交真实地址或密码。无需修改 `application.yml` 或预先 export，OS 环境变量仍优先。IDE working directory 也设为本仓库根目录。按当前开发环境约定，三个 profile 均连接个人 `github-dev`；`test`/`prod` 不读取 dev 私有文件，仍使用相同的 Nacos dev 连接变量；地址不带默认值，两个地址变量都没提供时启动失败，不回落到 localhost 或任何写在仓库里的地址。
+在 gateway 仓库根目录启动。默认 profile 为 `dev`，Spring Boot 自动读取本机 `config/application-dev.properties` 的五个 `GITHUB_NACOS_*` 连接键；该文件权限为 `0600`，已忽略，不提交真实地址或密码。无需修改 `application.yml` 或预先 export，OS 环境变量仍优先。IDE working directory 也设为本仓库根目录。按当前开发环境约定，三个 profile 均连接个人 `github-dev`；`test`/`prod` 不读取 dev 私有文件，仍使用相同的 Nacos dev 连接变量；地址不带默认值，两个地址变量都没提供时启动失败，不会连到 localhost 或任何写在仓库里的地址。变量设成空串不算没提供：不报错、也不再读下一个变量，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
 
 ```bash
 ./gradlew bootRun
