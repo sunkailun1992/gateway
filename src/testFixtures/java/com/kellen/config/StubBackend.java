@@ -17,6 +17,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * 网关集成测试用的假后端：任意路径都返回 200 和 {@code stub:<后端收到的路径>}，并记录收到的路径。
  *
  * <p>被网关拦截的请求不应出现在 {@link #receivedPaths()} 中，以此证明拦截发生在转发之前。单元测试与容器测试共用（测试夹具源码集）。</p>
+ *
+ * <p>每个响应都带 {@code Connection: close}（测试规范“测试稳定性”）：网关不复用到假后端的连接，结果不依赖 JDK {@code HttpServer}
+ * 回收 keep-alive 连接的时序。这是逐跳头，网关不会转给客户端。</p>
  */
 public final class StubBackend {
 
@@ -49,6 +52,7 @@ public final class StubBackend {
                         HttpHeaders.readOnlyHttpHeaders(headers)));
                 String authorization = exchange.getRequestHeaders().getFirst("Authorization");
                 if (authorization != null) backend.receivedAuthorizations.add(authorization);
+                exchange.getResponseHeaders().set("Connection", "close");
                 backend.responseHeaders.forEach((name, values) -> exchange.getResponseHeaders().put(name, values));
                 byte[] body = ("stub:" + path).getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(200, body.length);

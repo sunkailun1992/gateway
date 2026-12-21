@@ -2,6 +2,8 @@ package com.kellen.config.resilience;
 
 import com.kellen.config.security.FakeKeycloak;
 import com.kellen.traffic.CanaryGrant;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
@@ -134,6 +137,9 @@ class GatewayBreakerIntegrationTest {
     @LocalServerPort
     private int port;
 
+    @Autowired
+    private MeterRegistry meters;
+
     private WebTestClient client;
 
     @DynamicPropertySource
@@ -195,7 +201,7 @@ class GatewayBreakerIntegrationTest {
 
         expectError(sixth, 503, "B0220", UNAVAILABLE, "10");
         assertThat(sixth.getResponseHeaders().getCacheControl()).isEqualTo("no-store");
-        assertThat(took).as("打开后立刻拒绝，远短于 300 毫秒的超时").isLessThan(Duration.ofMillis(200));
+        assertThat(took).as("打开后立刻拒绝（计划：100 毫秒内），远短于 300 毫秒的超时").isLessThan(Duration.ofMillis(100));
         assertThat(STUCK.getRequestCount()).as("第 6 次没有转发").isEqualTo(5);
     }
 
@@ -311,6 +317,8 @@ class GatewayBreakerIntegrationTest {
         } while (status != 200 && System.nanoTime() < deadline);
         assertThat(status).as("名额还回去后下一个请求接着试探").isEqualTo(200);
         client.get().uri("/cancel/ok").exchange().expectStatus().isOk().expectBody(String.class).isEqualTo("ok");
+        // 取消要是计成失败，试探就失败了，熔断会再打开一次；打开时长只有 500 毫秒，上面的循环照样等得到 200，只看状态码分不出来。
+        assertThat(transitions("cancel", "open")).as("取消不计失败，熔断只在开头打开过一次").isEqualTo(1);
     }
 
     @Test
@@ -350,6 +358,14 @@ class GatewayBreakerIntegrationTest {
 
             assertThat(OFF.getRequestCount()).isEqualTo(6);
         }
+    }
+
+    /** 熔断状态变化次数（fleet-resilience 的指标，按目标、稳定泳道与状态）。 */
+    private double transitions(String target, String state) {
+        Counter counter = meters.find("fleet.resilience.transitions").tag("target", target).tag("lane", "stable").tag("state", state)
+                .counter();
+        assertThat(counter).as("fleet.resilience.transitions{target=%s,state=%s}", target, state).isNotNull();
+        return counter.count();
     }
 
     /** 连续 5 次等不到响应头，熔断打开。 */

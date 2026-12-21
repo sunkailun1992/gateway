@@ -27,6 +27,7 @@ import org.springframework.security.oauth2.client.endpoint.ReactiveOAuth2AccessT
 import org.springframework.security.oauth2.client.endpoint.WebClientReactiveAuthorizationCodeTokenResponseClient;
 import org.springframework.security.oauth2.client.endpoint.WebClientReactiveRefreshTokenTokenResponseClient;
 import org.springframework.security.oauth2.client.registration.InMemoryReactiveClientRegistrationRepository;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.web.server.authentication.RedirectServerAuthenticationFailureHandler;
@@ -43,6 +44,7 @@ import org.springframework.security.oauth2.client.web.DefaultReactiveOAuth2Autho
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoderFactory;
 import org.springframework.security.web.server.DelegatingServerAuthenticationEntryPoint;
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.authentication.RedirectServerAuthenticationEntryPoint;
@@ -80,8 +82,9 @@ import java.util.Set;
  *
  * <p>Keycloak 登录注册在第一次用到时才按 issuer-uri 发现（{@link SupplierReactiveClientRegistrationRepository}），Bearer 校验的公钥集
  * 同样延迟取得：Keycloak 不可达时网关照常启动，登录入口回 503 JSON，恢复后无需重启。取元数据和公钥整体限时
- * （{@code gateway.oauth2.metadata-timeout}，缺省 5 秒），Bearer 校验取元数据和公钥的每次请求另有连接 2 秒、响应 5 秒
- * （{@code gateway.oauth2.jwk-set.*}）；Keycloak 卡住时登录入口回 503，带令牌的请求回 401，不一直挂着。</p>
+ * （{@code gateway.oauth2.metadata-timeout}，缺省 5 秒；登录回调校验 ID 令牌取公钥也在内），Bearer 校验取元数据和公钥的每次请求
+ * 另有连接 2 秒、响应 5 秒（{@code gateway.oauth2.jwk-set.*}）；Keycloak 卡住时登录入口回 503，登录回调跳登录失败页，
+ * 带令牌的请求回 401，不一直挂着。</p>
  *
  * <p>Actuator 端点由更前面的 {@link com.kellen.config.SensitiveEndpointBlockFilter} 把关（健康检查公开，其余只走管理端口并
  * 校验运维令牌），OpenAPI 文档是否对外也由它决定，这里都放行。未登录时页面跳转去登录，API 与 XHR 请求返回 401 JSON。</p>
@@ -155,7 +158,7 @@ public class GatewaySecurityConfig {
         // 公钥集取不到等认证服务异常缺省会被重新抛出成 500 并打印堆栈；这里与 utils 的 servlet 资源服务器一致，交给 401 JSON。
         ServerAuthenticationEntryPointFailureHandler bearerFailure = new ServerAuthenticationEntryPointFailureHandler(entryPoint);
         bearerFailure.setRethrowAuthenticationServiceException(false);
-        http.oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtDecoder(new FailClosedReactiveJwtDecoder(jwtDecoder, metadataTimeout)))
+        http.oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtDecoder(new FailClosedReactiveJwtDecoder(jwtDecoder, metadataTimeout, "校验 Bearer 令牌")))
                 .authenticationEntryPoint(entryPoint).accessDeniedHandler(denied).authenticationFailureHandler(bearerFailure));
         http.exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(entryPoint).accessDeniedHandler(denied));
         http.securityContextRepository(NoOpServerSecurityContextRepository.getInstance());
@@ -245,6 +248,19 @@ public class GatewaySecurityConfig {
                                                                       @Value("${gateway.oauth2.metadata-timeout:5s}") Duration metadataTimeout) {
         return new SupplierReactiveClientRegistrationRepository(() -> new InMemoryReactiveClientRegistrationRepository(
                 new ArrayList<>(new OAuth2ClientPropertiesMapper(properties).asClientRegistrations().values())), metadataTimeout);
+    }
+
+    /**
+     * 登录回调校验 ID 令牌的解码器工厂：Spring Security 缺省的工厂外面套总限时（见 {@link TimedOidcIdTokenDecoderFactory}），
+     * Keycloak 卡住时到点判登录失败、跳 {@value #LOGIN_FAILURE}，不一直挂着。{@code oauth2Login} 按类型取用这个 Bean。
+     *
+     * @param metadataTimeout 一次校验取公钥最多等多久，缺省 5 秒
+     * @return ID 令牌解码器工厂
+     */
+    @Bean
+    ReactiveJwtDecoderFactory<ClientRegistration> gatewayIdTokenDecoderFactory(
+            @Value("${gateway.oauth2.metadata-timeout:5s}") Duration metadataTimeout) {
+        return new TimedOidcIdTokenDecoderFactory(metadataTimeout);
     }
 
     /**

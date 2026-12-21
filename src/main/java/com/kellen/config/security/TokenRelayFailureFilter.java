@@ -62,7 +62,7 @@ public class TokenRelayFailureFilter implements GlobalFilter, Ordered {
         if (exchange.getResponse().isCommitted()) {
             return Mono.error(failure);
         }
-        log.warn("续期访问令牌时连不上 Keycloak 令牌端点：{}", rootCause(failure));
+        log.warn("续期访问令牌时连不上 Keycloak 令牌端点：{}", rootType(failure));
         return GatewayErrorResponses.write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0001", "调用第三方服务出错");
     }
 
@@ -71,7 +71,7 @@ public class TokenRelayFailureFilter implements GlobalFilter, Ordered {
             return Mono.error(failure);
         }
         if (tokenEndpointUnavailable(failure)) {
-            log.warn("续期访问令牌时 Keycloak 令牌端点没有给出有效响应：{}", rootCause(failure));
+            log.warn("续期访问令牌时 Keycloak 令牌端点没有给出有效响应：{}", rootType(failure));
             return GatewayErrorResponses.write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0001", "调用第三方服务出错");
         }
         log.info("会话里的令牌已不能续期（{}），会话作废", failure.getError().getErrorCode());
@@ -104,11 +104,12 @@ public class TokenRelayFailureFilter implements GlobalFilter, Ordered {
         return false;
     }
 
-    private static String rootCause(Throwable failure) {
+    /** 最里层原因的类名，不带消息：连不上、超时等异常的消息里带着 Keycloak 的地址，日志里不许有内部地址。 */
+    private static String rootType(Throwable failure) {
         Throwable root = failure;
         while (root.getCause() != null && root.getCause() != root) {
             root = root.getCause();
         }
-        return root.getClass().getSimpleName() + (root.getMessage() == null ? "" : "：" + root.getMessage());
+        return root.getClass().getSimpleName();
     }
 }

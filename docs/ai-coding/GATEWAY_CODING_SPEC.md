@@ -30,7 +30,7 @@
 第5阶段起登录、口令与令牌在 Keycloak，网关是 BFF（实现在 `com.kellen.config.security`）：
 
 - 浏览器经网关登录（授权码加 PKCE），会话存 Spring Session（Redis），转发时 `TokenRelay` 把会话里的访问令牌换成 `Authorization: Bearer`；脚本与工具直接带 Bearer 令牌，网关校验后原样转发。
-- 取 Keycloak 元数据与公钥有时限（1.5.0 起）：登录注册的发现、Bearer 校验（发现加取公钥）各自整体 5 秒（`gateway.oauth2.metadata-timeout`），取公钥连接 2 秒、响应 5 秒（`gateway.oauth2.jwk-set.connect-timeout`、`response-timeout`）。超时按“取不到”处理：登录入口回 503 JSON（`C0001`），带令牌的请求回 401 JSON（`A0220`）；失败不缓存，Keycloak 恢复后不用重启。登录回调校验 ID 令牌时取公钥仍用 Spring Security 缺省的 WebClient（它没有换 WebClient 的入口），不在这个时限里。
+- 取 Keycloak 元数据与公钥有时限（1.5.0 起）：登录注册的发现、Bearer 校验（发现加取公钥）、登录回调校验 ID 令牌（取公钥）各自整体 5 秒（`gateway.oauth2.metadata-timeout`），Bearer 校验取公钥另有连接 2 秒、响应 5 秒（`gateway.oauth2.jwk-set.connect-timeout`、`response-timeout`）。超时按“取不到”处理：登录入口回 503 JSON（`C0001`），带令牌的请求回 401 JSON（`A0220`），登录回调按 `invalid_id_token` 跳登录失败页；失败不缓存，Keycloak 恢复后不用重启。ID 令牌的解码器用 Spring Security 缺省的工厂（RS256 与 OIDC 的各项校验不变），外面套整体时限：缺省工厂取公钥的 WebClient 不限响应时间，也没有换 WebClient 的入口。
 - 当前用户资源入口在 `user` 服务 `/auth/current/resources`。
 - 统一响应由 `utils` 的 `ApiResponse<T>` 提供；网关自己的 401/403 JSON 用同样的字段。
 - 访问令牌之后的业务上下文、用户上下文、多租户上下文由 `utils` 的资源服务器与业务服务处理。
@@ -114,7 +114,7 @@
 | 转发后连接断开、上游证书不受信任 | 502 | C0001 | 同上 | 不带，免得客户端重发写请求 |
 | 等响应头超时 | 504 | B0100 | 处理超时，请稍后再试 | 不带 |
 
-- 429 与 503 都带 `Cache-Control: no-store`。灰度没有实例时的 503、身份不符时的 502 保持原样。
+- 429 与 503 都带 `Cache-Control: no-store`。灰度没有实例时的 503、身份不符时的 502 保持原样；开了 `spring.cloud.loadbalancer.use404` 时没有实例是 404，也不改写。
 - Redis 不可用按来源计数 `fleet.gateway.redis.unavailable{source=rate_limiter|session}`，启动时就以 0 登记；告警 `FleetGatewayRedisUnavailable` 看的就是它。
 - 认不得的异常、已经开始写的响应原样往后交，不改写。
 
@@ -124,6 +124,7 @@
 - 日志配置统一维护在 Nacos 远程 `logging.yml`。
 - 不接入 SLS、Loghub 或阿里云日志 appender。
 - 不在日志配置中写入 accessKey、secretKey 等凭证。
+- 转发、读会话、取 Keycloak 元数据与公钥、续期令牌失败时，日志只记最里层异常的类名，不记异常消息（1.5.0 起）：连接超时、域名解析失败等异常的消息里带着上游、Redis 或 Keycloak 的地址，安全规范不许日志里有内部服务地址。转发失败另记路由与选中实例的服务名，不记实例地址。
 
 ## 路径与本机环境规范
 

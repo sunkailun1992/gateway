@@ -4,13 +4,17 @@ import com.kellen.resilience.CallRejectedException;
 import io.lettuce.core.RedisCommandTimeoutException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.netty.channel.ConnectTimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.cloud.client.DefaultServiceInstance;
+import org.springframework.cloud.client.loadbalancer.DefaultResponse;
 import org.springframework.cloud.gateway.route.Route;
 import org.springframework.cloud.gateway.support.NotFoundException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -30,6 +34,7 @@ import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_LOADBALANCER_RESPONSE_ATTR;
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
 /**
@@ -61,8 +66,7 @@ class GatewayErrorHandlerTest {
     void aLimitedRequestIsLoggedWithoutTheUser(CapturedOutput output) throws NoSuchAlgorithmException {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/rag/documents")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer synthetic-access-token"));
-        exchange.getAttributes().put(GATEWAY_ROUTE_ATTR, Route.async().id("github-rag").uri(URI.create("lb://rag"))
-                .predicate(any -> true).build());
+        exchange.getAttributes().put(GATEWAY_ROUTE_ATTR, route("github-rag"));
         exchange.getAttributes().put(GatewayErrorHandler.RATE_LIMIT_KEY, "user:kc-user-1");
 
         handler.handle(exchange, HttpClientErrorException.create(HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests",
@@ -73,6 +77,32 @@ class GatewayErrorHandlerTest {
         assertThat(output.getAll().lines().filter(line -> line.contains("[SECURITY]")).toList()).singleElement()
                 .satisfies(line -> assertThat(line).contains("github-rag", digest, "/api/rag/documents")
                         .doesNotContain("kc-user-1", "synthetic-access-token"));
+    }
+
+    /**
+     * 出错日志记路由、目标服务名和最里层异常的类名，不记异常消息：连接超时、连不上 Redis 的消息里带着上游或 Redis 的地址，
+     * 安全规范不许日志里有内部地址（地址用文档保留的 192.0.2.0/24）。
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void failureLogsNameTheTargetButNoAddress(CapturedOutput output) {
+        MockServerWebExchange upstream = exchange();
+        upstream.getAttributes().put(GATEWAY_ROUTE_ATTR, route("github-rag"));
+        upstream.getAttributes().put(GATEWAY_LOADBALANCER_RESPONSE_ATTR,
+                new DefaultResponse(new DefaultServiceInstance("rag-1", "rag", "192.0.2.10", 7500, false)));
+        MockServerWebExchange session = exchange();
+        session.getAttributes().put(GATEWAY_ROUTE_ATTR, route("github-rag"));
+
+        handler.handle(upstream, new UpstreamCallException(UpstreamCallException.Kind.UNREACHABLE,
+                new ConnectTimeoutException("connection timed out after 2000 ms: /192.0.2.10:7500"))).block(Duration.ofSeconds(5));
+        handler.handle(session, new RedisConnectionFailureException("Unable to connect to Redis",
+                new ConnectTimeoutException("connection timed out after 2000 ms: redis.internal.example/192.0.2.20:6379")))
+                .block(Duration.ofSeconds(5));
+
+        assertThat(output.getAll()).contains("转发到上游失败：路由 github-rag，目标 rag，UNREACHABLE：ConnectTimeoutException",
+                        "会话用的 Redis 不可用，回 503：路由 github-rag，ConnectTimeoutException")
+                .doesNotContain("192.0.2.", "redis.internal.example", "connection timed out");
+        assertThat(redisUnavailable("session")).isEqualTo(1.0);
     }
 
     @Test
@@ -114,6 +144,16 @@ class GatewayErrorHandlerTest {
                 .is(HttpStatus.SERVICE_UNAVAILABLE, "C0001", UNAVAILABLE, "5");
         handle(new UpstreamCallException(UpstreamCallException.Kind.UNREACHABLE, new ConnectException("Connection refused")))
                 .is(HttpStatus.SERVICE_UNAVAILABLE, "C0001", UNAVAILABLE, "5");
+    }
+
+    /** 开了 {@code spring.cloud.loadbalancer.use404} 时没有实例是 404，不改写成 503，原样往后交。 */
+    @Test
+    void noInstanceUnderUse404IsPassedOn() {
+        NotFoundException missing = NotFoundException.create(true, "Unable to find instance for rag");
+        MockServerWebExchange exchange = exchange();
+
+        assertThatThrownBy(() -> handler.handle(exchange, missing).block(Duration.ofSeconds(5))).isSameAs(missing);
+        assertThat(exchange.getResponse().getStatusCode()).isNull();
     }
 
     @Test
@@ -174,6 +214,10 @@ class GatewayErrorHandlerTest {
 
     private static MockServerWebExchange exchange() {
         return MockServerWebExchange.from(MockServerHttpRequest.get("/api/x"));
+    }
+
+    private static Route route(String id) {
+        return Route.async().id(id).uri(URI.create("lb://rag")).predicate(any -> true).build();
     }
 
     /** 写出来的响应。 */

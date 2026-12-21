@@ -10,6 +10,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cloud.client.ServiceInstance;
+import org.springframework.cloud.client.loadbalancer.Response;
 import org.springframework.cloud.gateway.route.Route;
 import org.springframework.cloud.gateway.support.NotFoundException;
 import org.springframework.core.Ordered;
@@ -30,6 +32,7 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.function.Predicate;
 
+import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_LOADBALANCER_RESPONSE_ATTR;
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
 /**
@@ -47,7 +50,11 @@ import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.G
  * </table>
  *
  * <p>429 和 503 都带 {@code Cache-Control: no-store}。认不得的异常、已经开始写的响应原样往后交，由 Spring Boot 的缺省出错处理接着处理；
- * 灰度没有实例的 503（{@code CanaryRoutingFilter} 自己回）、身份不符的 502 不经这里改写。</p>
+ * 灰度没有实例的 503（{@code CanaryRoutingFilter} 自己回）、身份不符的 502 不经这里改写；开了 {@code spring.cloud.loadbalancer.use404}
+ * 时没有实例是 404，也原样往后交。</p>
+ *
+ * <p>出错日志只记异常类名，不记异常消息：连接超时、域名解析失败等异常的消息里带着上游或 Redis 的地址，安全规范不许日志里有内部地址。
+ * 目标记选中实例的服务名（如 {@code rag}、{@code rag-canary-blue}），不记地址。</p>
  *
  * <p>Redis 不可用按来源计数（{@value #REDIS_UNAVAILABLE}，{@code source} 为 {@code rate_limiter} 或 {@code session}），计数器启动时
  * 就以 0 登记，告警 {@code FleetGatewayRedisUnavailable} 才有数可比。</p>
@@ -125,14 +132,14 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
             return write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "B0220", UNAVAILABLE, rejected.retryAfter());
         }
         if (failure instanceof UpstreamCallException upstream) {
-            log.warn("转发到上游失败：路由 {}，{}：{}", routeId(exchange), upstream.kind(), rootCause(upstream));
+            log.warn("转发到上游失败：路由 {}，目标 {}，{}：{}", routeId(exchange), target(exchange), upstream.kind(), rootType(upstream));
             return switch (upstream.kind()) {
                 case UNREACHABLE -> write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0001", UNAVAILABLE, RETRY_SOON);
                 case DISCONNECTED, UNTRUSTED -> write(exchange, HttpStatus.BAD_GATEWAY, "C0001", UNAVAILABLE, null);
                 case TIMEOUT -> write(exchange, HttpStatus.GATEWAY_TIMEOUT, "B0100", "处理超时，请稍后再试", null);
             };
         }
-        if (failure instanceof NotFoundException) {
+        if (failure instanceof NotFoundException missing && missing.getStatusCode().value() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
             log.warn("没有可用实例：路由 {}", routeId(exchange));
             return write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0001", UNAVAILABLE, RETRY_SOON);
         }
@@ -144,7 +151,7 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
         if (anyInChain(failure, t -> t instanceof DataAccessException || t instanceof RedisException)) {
             // 网关只有会话存在 Redis（限流器的 Redis 出错由它自己接住，见上一条），其余 Redis 异常都来自读写会话。
             sessionRedis.increment();
-            log.warn("会话用的 Redis 不可用，回 503：路由 {}，{}", routeId(exchange), rootCause(failure));
+            log.warn("会话用的 Redis 不可用，回 503：路由 {}，{}", routeId(exchange), rootType(failure));
             return write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0230", UNAVAILABLE, RETRY_SOON);
         }
         return Mono.error(failure);
@@ -201,13 +208,19 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
         return route == null ? "无" : route.getId();
     }
 
-    /** 最里层原因的类名和消息，只记一行，不打堆栈。 */
-    private static String rootCause(Throwable failure) {
+    /** 选中实例的服务名；没经负载均衡的路由是 {@code 无}。 */
+    private static String target(ServerWebExchange exchange) {
+        Response<ServiceInstance> selected = exchange.getAttribute(GATEWAY_LOADBALANCER_RESPONSE_ATTR);
+        return selected == null || !selected.hasServer() ? "无" : selected.getServer().getServiceId();
+    }
+
+    /** 最里层原因的类名，不带消息（见类注释），只记一行，不打堆栈。 */
+    private static String rootType(Throwable failure) {
         Throwable root = failure;
         for (int depth = 0; root.getCause() != null && root.getCause() != root && depth < MAX_DEPTH; depth++) {
             root = root.getCause();
         }
-        return root.getClass().getSimpleName() + (root.getMessage() == null ? "" : "：" + root.getMessage());
+        return root.getClass().getSimpleName();
     }
 
     private static boolean anyInChain(Throwable failure, Predicate<Throwable> rule) {

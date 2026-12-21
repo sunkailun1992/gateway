@@ -25,8 +25,9 @@ final class ClientRegistrationUnavailableWebFilter implements WebFilter {
                 return Mono.error(failure);
             }
             Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            // 只记类名：取发现文档失败的消息里带着 Keycloak 的地址，日志里不许有内部地址。
             log.warn("Keycloak 暂不可达，客户端注册还没取到，返回 503：{} {}，{}", exchange.getRequest().getMethod(),
-                    exchange.getRequest().getPath(), cause.getClass().getSimpleName() + (cause.getMessage() == null ? "" : "：" + cause.getMessage()));
+                    exchange.getRequest().getPath(), cause.getClass().getSimpleName());
             return GatewayErrorResponses.write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0001", "调用第三方服务出错");
         });
     }

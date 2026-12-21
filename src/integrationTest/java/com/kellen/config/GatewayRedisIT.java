@@ -163,18 +163,15 @@ class GatewayRedisIT {
         refusedWhile("断开", () -> redis.proxy().disable());
     }
 
+    /** 读不到会话：卡住与断开时都在时限内回 503，记在会话来源上（读会话就失败了，没走到限流），上游收不到请求。 */
     @Test
     void anUnreadableSessionAnswers503() throws IOException {
-        double sessions = unavailable("session");
-        double limiter = unavailable("rate_limiter");
-        stick();
+        unreadableSession("卡住", this::stick);
+        redis.heal();
+        awaitPasses(bearer(), "卡住去掉后");
+        backend.clear();
 
-        ResponseEntity<String> answer = withSession(TestSecrets.token(16));
-
-        isRefused(answer);
-        assertThat(unavailable("session") - sessions).isEqualTo(1);
-        assertThat(unavailable("rate_limiter") - limiter).as("读会话就失败了，没走到限流").isZero();
-        assertThat(backend.receivedPaths()).isEmpty();
+        unreadableSession("断开", () -> redis.proxy().disable());
     }
 
     /** 卡住、断开各来一次：先确认回 503，{@link SharedRedis#heal()} 后限定时间内又放行。 */
@@ -211,6 +208,24 @@ class GatewayRedisIT {
 
         assertThat(backend.receivedPaths()).as("上游一个请求都没收到").isEmpty();
         assertThat(unavailable("rate_limiter") - before).isEqualTo(FAULTED_REQUESTS);
+    }
+
+    /** 加上故障后带会话 Cookie 发一个请求：时限内回 503，会话来源的计数加 1、限流来源不变，上游收不到。 */
+    private void unreadableSession(String fault, Fault apply) throws IOException {
+        double sessions = unavailable("session");
+        double limiter = unavailable("rate_limiter");
+        apply.run();
+
+        long started = System.nanoTime();
+        ResponseEntity<String> answer = withSession(TestSecrets.token(16));
+        Duration took = since(started);
+
+        report(fault + "时读会话 " + took.toMillis() + " 毫秒回 " + answer.getStatusCode().value());
+        isRefused(answer);
+        assertThat(took).as("1.5 秒内回 503").isLessThan(REFUSAL_BOUND);
+        assertThat(unavailable("session") - sessions).isEqualTo(1);
+        assertThat(unavailable("rate_limiter") - limiter).as("读会话就失败了，没走到限流").isZero();
+        assertThat(backend.receivedPaths()).as("上游一个请求都没收到").isEmpty();
     }
 
     private void stick() throws IOException {

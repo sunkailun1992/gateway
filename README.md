@@ -115,7 +115,7 @@ http://网关地址/report/v3/api-docs
 - 超时（模板）：连接 2 秒，等响应头缺省 9 秒（页面等 10 秒），长接口在各自路由的元数据里另设。
 - 限流：按登录用户计数（会话与 Bearer 都取令牌主体），没有登录信息时按来源 IP；额度仍按路由分开算。Redis 出错或超时回 503，不放行；触发限流写 `[SECURITY]` 日志，只记限流键的摘要。
 - 出错统一回 JSON：429 `A0501`、Redis 不可用 503 `C0230`、熔断打开 503 `B0220`、没有实例或连不上 503 `C0001`、断开 502 `C0001`、超时 504 `B0100`；429 与 503 带 `Retry-After` 与 `Cache-Control: no-store`。Redis 不可用按来源计数 `fleet.gateway.redis.unavailable{source=rate_limiter|session}`，告警 `FleetGatewayRedisUnavailable` 依赖它。
-- Keycloak：登录注册的发现、Bearer 校验（发现加取公钥）各自整体 5 秒，取公钥连接 2 秒、响应 5 秒；超时按“取不到”处理，登录入口回 503，带令牌的请求回 401。登录回调校验 ID 令牌时取公钥仍用 Spring Security 缺省的 WebClient，不在这个时限里。
+- Keycloak：登录注册的发现、Bearer 校验（发现加取公钥）、登录回调校验 ID 令牌（取公钥）各自整体 5 秒，Bearer 校验取公钥另有连接 2 秒、响应 5 秒；超时按“取不到”处理，登录入口回 503，带令牌的请求回 401，登录回调跳登录失败页。
 - 测试：第一套容器测试 `GatewayRedisIT`（真实 Redis，中间隔着 Toxiproxy：超限、两个用户各自的额度、卡住、断开、读不出会话、恢复），只在 CI 跑，汇总检查不许跳过；假 Keycloak 与假后端挪到 `src/testFixtures`，单元测试与容器测试共用。
 
 ## Nacos 配置

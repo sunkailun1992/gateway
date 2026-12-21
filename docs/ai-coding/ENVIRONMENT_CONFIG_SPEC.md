@@ -24,22 +24,22 @@ config 与 discovery 共用 custom.nacos-ip/custom.namespace。Dubbo、Nacos AI 
 
 ## 服务间熔断与超时（1.5.0 起）
 
-下表是网关 1.5.0 新用到或改过取值的键。只有 `fleet.resilience.*` 改了不用重启（Nacos 推送后整组重读，校验通过才换上）；其余在建客户端、过滤器或连接时读一次，改了要重启网关。“没配时”指 Nacos 与本地都没写这个键时代码或库的取值，模板值是 utils `ops/github-dev/nacos` 里提交的值。
+下表是网关 1.5.0 新用到或改过取值的键，“改后”一栏说改了怎样生效：`fleet.resilience.*` 在 Nacos 推送后整组重读，校验通过才换上；`gateway-spring.yaml` 里等响应头的全局时长每个请求现读，路由元数据与限流参数在推送后路由重建时读，都不用重启；建 HTTP 客户端、Redis 连接与 Keycloak 校验时读一次的，改了要重启网关。“没配时”指 Nacos 与本地都没写这个键时代码或库的取值，模板值是 utils `ops/github-dev/nacos` 里提交的值。
 
 | 键 | 在哪 | 没配时 | 模板值 | 改后 |
 |---|---|---|---|---|
-| `fleet.resilience.mode` | `DEFAULT_GROUP/traffic-governance.yaml` | off | observe | 不用重启 |
-| `fleet.resilience.breaker.window-type`、`window-size`、`minimum-calls`、`failure-rate`、`open-duration` | 同上 | count、10、5、50、10s | 同左 | 不用重启 |
-| `fleet.resilience.targets."[目标]".*`（个别目标另设；网关的目标是服务名，如 `rag`） | 同上 | 无 | `{}` | 不用重启 |
-| `spring.cloud.gateway.server.webflux.httpclient.connect-timeout`（毫秒） | `DEFAULT_GROUP/gateway-spring.yaml` | Netty 30 秒 | 2000 | 先停网关，发布后再启动 |
-| `spring.cloud.gateway.server.webflux.httpclient.response-timeout` | 同上 | 不限 | 9s | 同上 |
-| 路由 `metadata.response-timeout`（毫秒）、`metadata.long-running`（四条长接口） | 同上 | 用全局的等响应头时长；不是长接口 | 60000–590000、true | 同上 |
-| `spring.cloud.gateway.server.webflux.filter.request-rate-limiter.throw-on-limit` | 同上 | false（回空的 429） | true | 同上 |
-| 缺省过滤器 `RequestRateLimiter` 的 `key-resolver` | 同上 | 网关里唯一的 `KeyResolver`，1.5.0 起即 `userKeyResolver` | `'#{@userKeyResolver}'` | 同上 |
-| `gateway.oauth2.metadata-timeout`（取 Keycloak 发现文档；Bearer 校验连同取公钥，整体时限） | `gateway-spring.yaml`（模板未写） | 5s | — | 重启网关 |
+| `fleet.resilience.mode` | `DEFAULT_GROUP/traffic-governance.yaml` | off | observe | 推送后生效 |
+| `fleet.resilience.breaker.window-type`、`window-size`、`minimum-calls`、`failure-rate`、`open-duration` | 同上 | count、10、5、50、10s | 同左 | 推送后生效 |
+| `fleet.resilience.targets."[目标]".*`（个别目标另设；网关的目标是服务名，如 `rag`） | 同上 | 无 | `{}` | 推送后生效 |
+| `spring.cloud.gateway.server.webflux.httpclient.connect-timeout`（毫秒） | `DEFAULT_GROUP/gateway-spring.yaml` | Netty 30 秒 | 2000 | 重启网关（建 HTTP 客户端时读一次） |
+| `spring.cloud.gateway.server.webflux.httpclient.response-timeout` | 同上 | 不限 | 9s | 推送后生效（每个请求现读） |
+| 路由 `metadata.response-timeout`（毫秒）、`metadata.long-running`（四条长接口） | 同上 | 用全局的等响应头时长；不是长接口 | 60000–590000、true | 推送后生效（路由重建） |
+| `spring.cloud.gateway.server.webflux.filter.request-rate-limiter.throw-on-limit` | 同上 | false（回空的 429） | true | 推送后生效（路由重建） |
+| 缺省过滤器 `RequestRateLimiter` 的 `key-resolver` | 同上 | 网关里唯一的 `KeyResolver`，1.5.0 起即 `userKeyResolver` | `'#{@userKeyResolver}'` | 推送后生效（路由重建） |
+| `gateway.oauth2.metadata-timeout`（取 Keycloak 发现文档；Bearer 校验、登录回调校验 ID 令牌连同取公钥，整体时限） | `gateway-spring.yaml`（模板未写） | 5s | — | 重启网关 |
 | `gateway.oauth2.jwk-set.connect-timeout`、`response-timeout`（Bearer 校验取公钥） | 同上（模板未写） | 2s、5s | — | 重启网关 |
 | `spring.data.redis.timeout` | `DEFAULT_GROUP/redis.yaml` | Lettuce 60 秒 | 1s | 重启网关 |
 | `spring.data.redis.connect-timeout` | 同上 | 10 秒 | 2s | 重启网关 |
 
-- 网关模板的限流键改成 `'#{@userKeyResolver}'`，旧的 `ipKeyResolver` 在 1.5.0 已删除：模板与网关版本一起换，先停网关再发布，回滚时两样一起退。
+- 网关模板的限流键改成 `'#{@userKeyResolver}'`，旧的 `ipKeyResolver` 在 1.5.0 已删除：这次上线模板与网关版本一起换，先停网关再发布，回滚时两样一起退。表里“推送后生效”的几项，日常调值不用重启。
 - 开关只管熔断，表里的超时不随它变；网关不设并发上限，`fleet.resilience.max-concurrent-calls` 对网关不生效。全部键见 utils 的 `docs/ai-coding/ENVIRONMENT_CONFIG_SPEC.md`「服务间熔断与超时（2.5.0 起）」。
