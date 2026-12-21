@@ -5,6 +5,10 @@ import io.lettuce.core.RedisCommandTimeoutException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.cloud.gateway.route.Route;
 import org.springframework.cloud.gateway.support.NotFoundException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
@@ -17,10 +21,16 @@ import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
 /**
  * 网关统一出错响应（设计稿“出错时回什么”）：每种异常对应的状态码、业务码、提示、{@code Retry-After} 与 {@code Cache-Control}；
@@ -43,6 +53,26 @@ class GatewayErrorHandlerTest {
 
         reply.is(HttpStatus.TOO_MANY_REQUESTS, "A0501", "请求太频繁，请稍后再试", "1");
         assertThat(reply.headers.getCacheControl()).isEqualTo("no-store");
+    }
+
+    /** 触发限流写一行安全日志：路由、限流键的摘要（SHA-256 前 12 位）和路径（安全规范要求），不记用户标识与令牌。 */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aLimitedRequestIsLoggedWithoutTheUser(CapturedOutput output) throws NoSuchAlgorithmException {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/rag/documents")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer synthetic-access-token"));
+        exchange.getAttributes().put(GATEWAY_ROUTE_ATTR, Route.async().id("github-rag").uri(URI.create("lb://rag"))
+                .predicate(any -> true).build());
+        exchange.getAttributes().put(GatewayErrorHandler.RATE_LIMIT_KEY, "user:kc-user-1");
+
+        handler.handle(exchange, HttpClientErrorException.create(HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests",
+                new HttpHeaders(), null, null)).block(Duration.ofSeconds(5));
+
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("user:kc-user-1".getBytes(StandardCharsets.UTF_8))).substring(0, 12);
+        assertThat(output.getAll().lines().filter(line -> line.contains("[SECURITY]")).toList()).singleElement()
+                .satisfies(line -> assertThat(line).contains("github-rag", digest, "/api/rag/documents")
+                        .doesNotContain("kc-user-1", "synthetic-access-token"));
     }
 
     @Test

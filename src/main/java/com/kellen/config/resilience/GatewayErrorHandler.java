@@ -15,13 +15,19 @@ import org.springframework.cloud.gateway.support.NotFoundException;
 import org.springframework.core.Ordered;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebExceptionHandler;
 import reactor.core.publisher.Mono;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.function.Predicate;
 
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
@@ -46,6 +52,9 @@ import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.G
  * <p>Redis 不可用按来源计数（{@value #REDIS_UNAVAILABLE}，{@code source} 为 {@code rate_limiter} 或 {@code session}），计数器启动时
  * 就以 0 登记，告警 {@code FleetGatewayRedisUnavailable} 才有数可比。</p>
  *
+ * <p>触发限流写一行 {@code [SECURITY]} 日志：路由、限流键的摘要（SHA-256 前 12 位，同一个人的多次限流能对上，又看不出是谁）、
+ * 方法、路径、来源地址和请求号；不记令牌主体与令牌。</p>
+ *
  * @author 孙凯伦
  */
 @Component
@@ -56,6 +65,9 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
 
     /** Redis 不可用而回 503 的次数。 */
     static final String REDIS_UNAVAILABLE = "fleet.gateway.redis.unavailable";
+
+    /** 请求属性：这次请求的限流键（{@code user:<sub>} 或 {@code ip:<地址>}），由限流键解析器放入，日志只记它的摘要。 */
+    public static final String RATE_LIMIT_KEY = GatewayErrorHandler.class.getName() + ".rateLimitKey";
 
     private static final Logger log = LoggerFactory.getLogger(GatewayErrorHandler.class);
 
@@ -69,6 +81,12 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
 
     /** 原因链最多查这么多层，防止自引用或极深的包装。 */
     private static final int MAX_DEPTH = 32;
+
+    /** 限流键摘要的长度（十六进制字符）。 */
+    private static final int KEY_DIGEST_LENGTH = 12;
+
+    /** 日志里路径最多记这么长。 */
+    private static final int MAX_LOGGED_LENGTH = 256;
 
     private final Counter rateLimiterRedis;
 
@@ -98,6 +116,7 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
             return Mono.error(failure);
         }
         if (failure instanceof HttpClientErrorException limited && limited.getStatusCode().value() == 429) {
+            logLimited(exchange);
             return write(exchange, HttpStatus.TOO_MANY_REQUESTS, "A0501", "请求太频繁，请稍后再试", AFTER_LIMIT);
         }
         if (failure instanceof CallRejectedException rejected && rejected.reason() == CallRejectedException.Reason.BREAKER) {
@@ -129,6 +148,41 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
             return write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0230", UNAVAILABLE, RETRY_SOON);
         }
         return Mono.error(failure);
+    }
+
+    private static void logLimited(ServerWebExchange exchange) {
+        ServerHttpRequest request = exchange.getRequest();
+        InetSocketAddress remote = request.getRemoteAddress();
+        log.warn("[SECURITY] 触发限流 route={} key={} method={} path={} remote={} requestId={}", routeId(exchange),
+                keyDigest(exchange.getAttribute(RATE_LIMIT_KEY)), request.getMethod(), sanitize(request.getPath().value()),
+                remote == null || remote.getAddress() == null ? "-" : remote.getAddress().getHostAddress(), request.getId());
+    }
+
+    /** 限流键的 SHA-256 前 {@value #KEY_DIGEST_LENGTH} 位；没有键时是 {@code -}。 */
+    private static String keyDigest(String key) {
+        if (key == null) {
+            return "-";
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).substring(0, KEY_DIGEST_LENGTH);
+        } catch (NoSuchAlgorithmException impossible) {
+            // 每个 Java 平台都必须提供 SHA-256（MessageDigest 的规范）。
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** 只保留截断后的可见字符，防止路径里的控制字符伪造日志行。 */
+    private static String sanitize(String value) {
+        if (value == null || value.isEmpty()) {
+            return "-";
+        }
+        StringBuilder result = new StringBuilder(Math.min(value.length(), MAX_LOGGED_LENGTH));
+        for (int i = 0; i < value.length() && result.length() < MAX_LOGGED_LENGTH; i++) {
+            char c = value.charAt(i);
+            result.append(Character.isISOControl(c) ? '_' : c);
+        }
+        return result.toString();
     }
 
     private static Mono<Void> write(ServerWebExchange exchange, HttpStatus status, String code, String message, Duration retryAfter) {

@@ -72,6 +72,8 @@ public final class FakeKeycloak {
 
     private volatile boolean dropJwks;
 
+    private volatile boolean hangJwks;
+
     private volatile boolean dropDiscovery;
 
     private final AtomicInteger accessTokens = new AtomicInteger();
@@ -239,6 +241,7 @@ public final class FakeKeycloak {
         rejectRefresh = false;
         dropTokenEndpoint = false;
         dropJwks = false;
+        hangJwks = false;
         dropDiscovery = false;
         tokenRequests.clear();
         nonce.set(null);
@@ -251,13 +254,21 @@ public final class FakeKeycloak {
             case REALM + "/.well-known/openid-configuration" -> dropDiscovery
                     ? new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
                     : json(discovery());
-            case REALM + "/protocol/openid-connect/certs" -> dropJwks
-                    ? new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
-                    : json(new JWKSet(key.toPublicJWK()).toString());
+            case REALM + "/protocol/openid-connect/certs" -> jwks();
             case REALM + "/protocol/openid-connect/token" -> token(request);
             case REALM + "/protocol/openid-connect/userinfo" -> json("{\"sub\":\"kc-user-1\",\"preferred_username\":\"fixture-user\"}");
             default -> new MockResponse().setResponseCode(404);
         };
+    }
+
+    private MockResponse jwks() {
+        if (hangJwks) {
+            return new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE);
+        }
+        if (dropJwks) {
+            return new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START);
+        }
+        return json(new JWKSet(key.toPublicJWK()).toString());
     }
 
     private String discovery() {
@@ -298,6 +309,13 @@ public final class FakeKeycloak {
      */
     public void dropJwks() {
         dropJwks = true;
+    }
+
+    /**
+     * 公钥端点之后收下请求但一直不回包（Keycloak 卡住），直到 {@link #reset()}。
+     */
+    public void hangJwks() {
+        hangJwks = true;
     }
 
     /**

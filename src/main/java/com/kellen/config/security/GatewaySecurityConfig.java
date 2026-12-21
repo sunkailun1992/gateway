@@ -79,7 +79,9 @@ import java.util.Set;
  * </ul>
  *
  * <p>Keycloak 登录注册在第一次用到时才按 issuer-uri 发现（{@link SupplierReactiveClientRegistrationRepository}），Bearer 校验的公钥集
- * 同样延迟取得：Keycloak 不可达时网关照常启动，登录入口回 503 JSON，恢复后无需重启。</p>
+ * 同样延迟取得：Keycloak 不可达时网关照常启动，登录入口回 503 JSON，恢复后无需重启。取元数据和公钥整体限时
+ * （{@code gateway.oauth2.metadata-timeout}，缺省 5 秒），Bearer 校验取元数据和公钥的每次请求另有连接 2 秒、响应 5 秒
+ * （{@code gateway.oauth2.jwk-set.*}）；Keycloak 卡住时登录入口回 503，带令牌的请求回 401，不一直挂着。</p>
  *
  * <p>Actuator 端点由更前面的 {@link com.kellen.config.SensitiveEndpointBlockFilter} 把关（健康检查公开，其余只走管理端口并
  * 校验运维令牌），OpenAPI 文档是否对外也由它决定，这里都放行。未登录时页面跳转去登录，API 与 XHR 请求返回 401 JSON。</p>
@@ -133,16 +135,18 @@ public class GatewaySecurityConfig {
     /**
      * Bearer 链：带 Bearer 令牌的请求。
      *
-     * @param http       Spring Security HTTP 配置
-     * @param entryPoint 401 JSON
-     * @param denied     403 JSON
-     * @param jwtDecoder Spring Boot 按 issuer-uri 创建的解码器（包一层失败即关闭）
+     * @param http            Spring Security HTTP 配置
+     * @param entryPoint      401 JSON
+     * @param denied          403 JSON
+     * @param jwtDecoder      Spring Boot 按 issuer-uri 创建的解码器（包一层失败即关闭）
+     * @param metadataTimeout 一次校验取元数据和公钥最多等多久，缺省 5 秒
      * @return 过滤链
      */
     @Bean
     @Order(1)
     SecurityWebFilterChain gatewayBearerFilterChain(ServerHttpSecurity http, ApiAuthenticationEntryPoint entryPoint, ApiAccessDeniedHandler denied,
-                                                    ReactiveJwtDecoder jwtDecoder) {
+                                                    ReactiveJwtDecoder jwtDecoder,
+                                                    @Value("${gateway.oauth2.metadata-timeout:5s}") Duration metadataTimeout) {
         http.securityMatcher(GatewaySecurityConfig::bearerRequest);
         http.authorizeExchange(exchanges -> exchanges
                 .matchers(EndpointRequest.toAnyEndpoint()).permitAll()
@@ -151,7 +155,7 @@ public class GatewaySecurityConfig {
         // 公钥集取不到等认证服务异常缺省会被重新抛出成 500 并打印堆栈；这里与 utils 的 servlet 资源服务器一致，交给 401 JSON。
         ServerAuthenticationEntryPointFailureHandler bearerFailure = new ServerAuthenticationEntryPointFailureHandler(entryPoint);
         bearerFailure.setRethrowAuthenticationServiceException(false);
-        http.oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtDecoder(new FailClosedReactiveJwtDecoder(jwtDecoder)))
+        http.oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtDecoder(new FailClosedReactiveJwtDecoder(jwtDecoder, metadataTimeout)))
                 .authenticationEntryPoint(entryPoint).accessDeniedHandler(denied).authenticationFailureHandler(bearerFailure));
         http.exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(entryPoint).accessDeniedHandler(denied));
         http.securityContextRepository(NoOpServerSecurityContextRepository.getInstance());
@@ -232,13 +236,15 @@ public class GatewaySecurityConfig {
      * Spring Boot 缺省在启动时发现，Keycloak 不可达网关就起不来；有了这个 Bean，Boot 的同名配置整体退让，
      * 所以这里自己启用 {@code spring.security.oauth2.client.*} 属性。注册内容仍由 Boot 的属性映射给出，与缺省一致。
      *
-     * @param properties Spring Boot 的 OAuth2 客户端配置
+     * @param properties      Spring Boot 的 OAuth2 客户端配置
+     * @param metadataTimeout 取发现文档最多等多久，缺省 5 秒
      * @return 客户端注册仓库
      */
     @Bean
-    ReactiveClientRegistrationRepository clientRegistrationRepository(OAuth2ClientProperties properties) {
+    ReactiveClientRegistrationRepository clientRegistrationRepository(OAuth2ClientProperties properties,
+                                                                      @Value("${gateway.oauth2.metadata-timeout:5s}") Duration metadataTimeout) {
         return new SupplierReactiveClientRegistrationRepository(() -> new InMemoryReactiveClientRegistrationRepository(
-                new ArrayList<>(new OAuth2ClientPropertiesMapper(properties).asClientRegistrations().values())));
+                new ArrayList<>(new OAuth2ClientPropertiesMapper(properties).asClientRegistrations().values())), metadataTimeout);
     }
 
     /**
@@ -291,7 +297,7 @@ public class GatewaySecurityConfig {
             @Value("${gateway.oauth2.token-endpoint.connect-timeout:5s}") Duration connectTimeout,
             @Value("${gateway.oauth2.token-endpoint.response-timeout:10s}") Duration responseTimeout) {
         WebClientReactiveAuthorizationCodeTokenResponseClient client = new WebClientReactiveAuthorizationCodeTokenResponseClient();
-        client.setWebClient(tokenEndpointWebClient(connectTimeout, responseTimeout));
+        client.setWebClient(timedWebClient(connectTimeout, responseTimeout));
         return client;
     }
 
@@ -307,15 +313,15 @@ public class GatewaySecurityConfig {
             @Value("${gateway.oauth2.token-endpoint.connect-timeout:5s}") Duration connectTimeout,
             @Value("${gateway.oauth2.token-endpoint.response-timeout:10s}") Duration responseTimeout) {
         WebClientReactiveRefreshTokenTokenResponseClient client = new WebClientReactiveRefreshTokenTokenResponseClient();
-        client.setWebClient(tokenEndpointWebClient(connectTimeout, responseTimeout));
+        client.setWebClient(timedWebClient(connectTimeout, responseTimeout));
         return client;
     }
 
     /**
-     * 访问 Keycloak 令牌端点的 WebClient：Spring Security 缺省的 WebClient 不限响应时间，Keycloak 卡住时登录与续期会一直挂着、占住连接；
-     * 这里与 utils 出站取令牌一致（连接 5 秒、响应 10 秒），超时即失败、不转发请求。
+     * 访问 Keycloak 的 WebClient：Spring Security 缺省的 WebClient 不限响应时间，Keycloak 卡住时登录、续期与令牌校验会一直挂着、占住连接；
+     * 令牌端点与 utils 出站取令牌一致（连接 5 秒、响应 10 秒），元数据与公钥与 utils 取公钥一致（连接 2 秒、响应 5 秒），超时即失败。
      */
-    private static WebClient tokenEndpointWebClient(Duration connectTimeout, Duration responseTimeout) {
+    private static WebClient timedWebClient(Duration connectTimeout, Duration responseTimeout) {
         HttpClient http = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, Math.toIntExact(connectTimeout.toMillis()))
                 .responseTimeout(responseTimeout);
@@ -336,15 +342,26 @@ public class GatewaySecurityConfig {
     }
 
     /**
-     * 让 {@code spring.security.oauth2.resourceserver.jwt.jws-algorithms} 在 issuer-uri 方式下也生效（Spring Boot 只在
-     * jwk-set-uri 方式应用，issuer 方式会按公钥集推断算法）；与 utils 的 servlet 资源服务器一致。
+     * Bearer 校验的解码器构建定制，与 utils 的 servlet 资源服务器一致：
      *
-     * @param properties Spring Boot 资源服务器配置
+     * <ul>
+     *     <li>让 {@code spring.security.oauth2.resourceserver.jwt.jws-algorithms} 在 issuer-uri 方式下也生效（Spring Boot 只在
+     *     jwk-set-uri 方式应用，issuer 方式会按公钥集推断算法）。</li>
+     *     <li>取签发方元数据和公钥集用有超时的 WebClient（连接缺省 2 秒、响应缺省 5 秒）：Spring Security 缺省的 WebClient 不限响应时间，
+     *     Keycloak 卡住时带令牌的请求会一直挂着。</li>
+     * </ul>
+     *
+     * @param properties      Spring Boot 资源服务器配置
+     * @param connectTimeout  取元数据和公钥的连接超时
+     * @param responseTimeout 取元数据和公钥的响应超时
      * @return 解码器构建定制
      */
     @Bean
-    JwkSetUriReactiveJwtDecoderBuilderCustomizer gatewayJwsAlgorithmsCustomizer(OAuth2ResourceServerProperties properties) {
-        return builder -> builder.jwsAlgorithms(algorithms -> properties.getJwt().getJwsAlgorithms().forEach(name -> {
+    JwkSetUriReactiveJwtDecoderBuilderCustomizer gatewayJwsAlgorithmsCustomizer(OAuth2ResourceServerProperties properties,
+            @Value("${gateway.oauth2.jwk-set.connect-timeout:2s}") Duration connectTimeout,
+            @Value("${gateway.oauth2.jwk-set.response-timeout:5s}") Duration responseTimeout) {
+        WebClient keycloak = timedWebClient(connectTimeout, responseTimeout);
+        return builder -> builder.webClient(keycloak).jwsAlgorithms(algorithms -> properties.getJwt().getJwsAlgorithms().forEach(name -> {
             SignatureAlgorithm algorithm = SignatureAlgorithm.from(name);
             if (algorithm == null) {
                 throw new IllegalStateException("spring.security.oauth2.resourceserver.jwt.jws-algorithms 含未知算法：" + name);
