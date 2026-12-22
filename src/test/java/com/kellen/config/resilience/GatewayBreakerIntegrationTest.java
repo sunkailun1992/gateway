@@ -70,7 +70,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "fleet.resilience.targets.longopen.breaker.open-duration=2s",
         "fleet.resilience.targets.cn.breaker.open-duration=10s",
         "traffic.governance.canary.enabled=true",
-        // 只绑回环地址：macOS 上按通配地址分的随机端口可能是别的进程只绑 127.0.0.1 的端口，请求会被那边接走；也拿不到 REFUSED 的端口。
+        // 只绑回环地址：macOS 上不指定地址（落成双栈 [::]）时分到的临时端口，可能正被别的进程绑在 127.0.0.1 上，请求会被那边接走；
+        // 绑回环地址时分配会避开这些端口，也就拿不到 REFUSED 的端口。
         "server.address=127.0.0.1"
 })
 @TestPropertySource(properties = "fleet.resilience.mode=enforce")
@@ -507,8 +508,8 @@ class GatewayBreakerIntegrationTest {
      * <p>占端口分平台。Linux 上绑回环地址或通配地址都拿不到这个端口（这个套接字既没开 SO_REUSEADDR 也没开 SO_REUSEPORT），分配临时端口
      * 也会跳过它。macOS 上绑回环地址的分配会避开它，所以本类的服务绑 127.0.0.1；但按双栈通配地址 {@code [::]} 绑 0 端口（JDK 不指定地址时
      * 就是这样，Tomcat、Netty 默认如此）会分到它，显式指定这个端口号、又开了 SO_REUSEADDR 或 SO_REUSEPORT 的绑定也能拿到，拿到之后连这个
-     * 端口会被那个服务接受，用例就拿不到 503。macOS 默认按顺序分临时端口，别的进程要再用掉整段临时端口（约一万六千个）才会轮到它，
-     * 测试期间基本碰不上。</p>
+     * 端口会被那个服务接受，用例就拿不到 503。macOS 默认按顺序分临时端口，全机合计再用掉约一万六千个才会轮到这个端口，还得恰好有进程
+     * 这时按 {@code [::]} 绑 0 端口才会拿到它，测试期间基本碰不上。</p>
      */
     private static SocketChannel reservedPort(ServerSocketChannel peer) {
         try {
