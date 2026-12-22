@@ -69,7 +69,9 @@ import static org.assertj.core.api.Assertions.assertThat;
         "fleet.resilience.targets.stuck.breaker.open-duration=10s",
         "fleet.resilience.targets.longopen.breaker.open-duration=2s",
         "fleet.resilience.targets.cn.breaker.open-duration=10s",
-        "traffic.governance.canary.enabled=true"
+        "traffic.governance.canary.enabled=true",
+        // 只绑回环地址：macOS 上按通配地址分的随机端口可能是别的进程只绑 127.0.0.1 的端口，请求会被那边接走；也拿不到 REFUSED 的端口。
+        "server.address=127.0.0.1"
 })
 @TestPropertySource(properties = "fleet.resilience.mode=enforce")
 @ActiveProfiles("exposure-it")
@@ -139,7 +141,7 @@ class GatewayBreakerIntegrationTest {
      */
     private static final ServerSocketChannel REFUSED_PEER = loopbackListener();
 
-    /** 没有监听、连上去立刻被拒的端口，整个测试类期间占着；占得住到什么程度分平台，见 {@link #reservedPort}。 */
+    /** 没有监听、连上去立刻被拒的端口，整个测试类期间占着；哪些绑定拿不到它分平台，见 {@link #reservedPort}。 */
     private static final SocketChannel REFUSED = reservedPort(REFUSED_PEER);
 
     @LocalServerPort
@@ -502,10 +504,11 @@ class GatewayBreakerIntegrationTest {
      * 本机一个没有监听、连上去立刻被拒的端口，整个测试类期间占着。不能只绑定、不连接：Linux 对这种端口回 RST，macOS 却把连接请求
      * 直接丢掉，请求只能等到超时。连到 {@code peer} 之后，内核只按这条连接的四元组找它，新的连接请求找不到任何套接字，两个系统都
      * 立刻回 RST。
-     * <p>占端口分平台。Linux 上绑回环地址或通配地址都拿不到这个端口（这个套接字没开 SO_REUSEADDR），分配临时端口也会跳过它。macOS 上
-     * 只有绑回环地址的分配会避开它：按通配地址绑 0 端口（Tomcat、Netty 的默认做法）会分到它，显式指定这个端口号、又开了 SO_REUSEADDR
-     * 或 SO_REUSEPORT 的绑定也能拿到；拿到之后，连这个端口会被那个服务接受，用例就拿不到 503。macOS 按顺序分临时端口，这个端口刚分出去，
-     * 要等本机把整段临时端口（约一万六千个）再用一轮才会轮到它，测试期间基本碰不上。以后要按端口号起服务，先改这里。</p>
+     * <p>占端口分平台。Linux 上绑回环地址或通配地址都拿不到这个端口（这个套接字既没开 SO_REUSEADDR 也没开 SO_REUSEPORT），分配临时端口
+     * 也会跳过它。macOS 上绑回环地址的分配会避开它，所以本类的服务绑 127.0.0.1；但按双栈通配地址 {@code [::]} 绑 0 端口（JDK 不指定地址时
+     * 就是这样，Tomcat、Netty 默认如此）会分到它，显式指定这个端口号、又开了 SO_REUSEADDR 或 SO_REUSEPORT 的绑定也能拿到，拿到之后连这个
+     * 端口会被那个服务接受，用例就拿不到 503。macOS 默认按顺序分临时端口，别的进程要再用掉整段临时端口（约一万六千个）才会轮到它，
+     * 测试期间基本碰不上。</p>
      */
     private static SocketChannel reservedPort(ServerSocketChannel peer) {
         try {
