@@ -35,6 +35,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -131,8 +132,11 @@ class GatewayBreakerIntegrationTest {
 
     private static final MockWebServer OFF = upstream(request -> silent());
 
+    /** {@link #REFUSED} 连着的监听端口：只为让那条连接建起来，不接受也不处理请求。 */
+    private static final ServerSocketChannel REFUSED_PEER = loopbackListener();
+
     /** 占住一个端口但不监听：连上去立刻被拒，测试期间也不会被别的服务占去。 */
-    private static final SocketChannel REFUSED = reservedPort();
+    private static final SocketChannel REFUSED = reservedPort(REFUSED_PEER);
 
     @LocalServerPort
     private int port;
@@ -180,6 +184,7 @@ class GatewayBreakerIntegrationTest {
             server.shutdown();
         }
         REFUSED.close();
+        REFUSED_PEER.close();
     }
 
     @BeforeEach
@@ -489,10 +494,25 @@ class GatewayBreakerIntegrationTest {
         }
     }
 
-    /** 本机一个绑定了、但没有监听的端口：连接被拒；绑定一直留着，端口不会被测试期间新起的服务拿到。 */
-    private static SocketChannel reservedPort() {
+    /**
+     * 本机一个占住、但没有监听的端口：连接被拒；占着它的是一条连到 {@code peer} 的连接，端口不会被测试期间新起的服务拿到。
+     * 不能只绑定、不连接：Linux 对这种端口回 RST，macOS 却把连接请求直接丢掉，请求只能等到超时。已经连上的套接字不接新连接，
+     * 两个系统都立刻回 RST。
+     */
+    private static SocketChannel reservedPort(ServerSocketChannel peer) {
         try {
-            return SocketChannel.open().bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            SocketChannel channel = SocketChannel.open().bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            channel.connect(peer.getLocalAddress());
+            return channel;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** 回环地址上的临时监听端口：握手由内核完成，连接留在队列里，用例不用接受。 */
+    private static ServerSocketChannel loopbackListener() {
+        try {
+            return ServerSocketChannel.open().bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
