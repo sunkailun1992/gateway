@@ -25,6 +25,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.reactive.server.EntityExchangeResult;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -132,10 +133,13 @@ class GatewayBreakerIntegrationTest {
 
     private static final MockWebServer OFF = upstream(request -> silent());
 
-    /** {@link #REFUSED} 连着的监听端口：只为让那条连接建起来，不接受也不处理请求。 */
+    /**
+     * {@link #REFUSED} 连着的监听端口，不接受也不处理请求。要和 {@link #REFUSED} 一起开到 {@code @AfterAll}：它一关，那条连接被重置，
+     * {@link #REFUSED} 的端口随之放掉，而连上去照样被拒，没有用例会发现。
+     */
     private static final ServerSocketChannel REFUSED_PEER = loopbackListener();
 
-    /** 占住一个端口但不监听：连上去立刻被拒，测试期间也不会被别的服务占去。 */
+    /** 没有监听、连上去立刻被拒的端口，整个测试类期间占着；占得住到什么程度分平台，见 {@link #reservedPort}。 */
     private static final SocketChannel REFUSED = reservedPort(REFUSED_PEER);
 
     @LocalServerPort
@@ -495,15 +499,25 @@ class GatewayBreakerIntegrationTest {
     }
 
     /**
-     * 本机一个占住、但没有监听的端口：连接被拒；占着它的是一条连到 {@code peer} 的连接，端口不会被测试期间新起的服务拿到。
-     * 不能只绑定、不连接：Linux 对这种端口回 RST，macOS 却把连接请求直接丢掉，请求只能等到超时。已经连上的套接字不接新连接，
-     * 两个系统都立刻回 RST。
+     * 本机一个没有监听、连上去立刻被拒的端口，整个测试类期间占着。不能只绑定、不连接：Linux 对这种端口回 RST，macOS 却把连接请求
+     * 直接丢掉，请求只能等到超时。连到 {@code peer} 之后，内核只按这条连接的四元组找它，新的连接请求找不到任何套接字，两个系统都
+     * 立刻回 RST。
+     * <p>占端口分平台。Linux 上绑回环地址或通配地址都拿不到这个端口（这个套接字没开 SO_REUSEADDR），分配临时端口也会跳过它。macOS 上
+     * 只有绑回环地址的分配会避开它：按通配地址绑 0 端口（Tomcat、Netty 的默认做法）会分到它，显式指定这个端口号、又开了 SO_REUSEADDR
+     * 或 SO_REUSEPORT 的绑定也能拿到；拿到之后，连这个端口会被那个服务接受，用例就拿不到 503。macOS 按顺序分临时端口，这个端口刚分出去，
+     * 要等本机把整段临时端口（约一万六千个）再用一轮才会轮到它，测试期间基本碰不上。以后要按端口号起服务，先改这里。</p>
      */
     private static SocketChannel reservedPort(ServerSocketChannel peer) {
         try {
-            SocketChannel channel = SocketChannel.open().bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
-            channel.connect(peer.getLocalAddress());
-            return channel;
+            SocketChannel channel = SocketChannel.open();
+            try {
+                channel.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                channel.connect(peer.getLocalAddress());
+                return channel;
+            } catch (IOException e) {
+                closeAfterFailure(channel, e);
+                throw e;
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -512,9 +526,23 @@ class GatewayBreakerIntegrationTest {
     /** 回环地址上的临时监听端口：握手由内核完成，连接留在队列里，用例不用接受。 */
     private static ServerSocketChannel loopbackListener() {
         try {
-            return ServerSocketChannel.open().bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            ServerSocketChannel listener = ServerSocketChannel.open();
+            try {
+                return listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            } catch (IOException e) {
+                closeAfterFailure(listener, e);
+                throw e;
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void closeAfterFailure(Closeable channel, IOException failure) {
+        try {
+            channel.close();
+        } catch (IOException closing) {
+            failure.addSuppressed(closing);
         }
     }
 
