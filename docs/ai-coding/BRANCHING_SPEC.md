@@ -46,7 +46,7 @@
 ## 环境与 Nacos 边界
 
 - Git 分支名不自动切换 `APP_ENV`、Spring profile、Nacos namespace、Dockerfile 或前端构建入口。
-- 当前个人 dev 仍为 `APP_ENV=dev`、Nacos namespace `github-dev`。服务从仓库根目录的 ignored `config/application-dev.properties` 读取本机引导；base `application.yml` 不因此改写。
+- 当前个人 dev 仍为 `APP_ENV=dev`、Nacos namespace `github-dev`。服务从仓库根目录的 ignored `config/application-dev.yml`（旧 `.properties` 仍兼容）读取本机引导；base `application.yml` 不因此改写。
 - `test`、`prod` 等运行环境的映射尚需单独配置和验收。建立 Git 分支不创建 Nacos namespace、数据库或部署，不复用公司生产资源。
 - 库项目不部署服务运行环境。配置 group、灰度、Dubbo tag、权重和注册元数据属于运行时治理，不由 Git 分支名推断。
 - 真实地址、密码、证书和密钥只在受控私有配置中，具体入口遵守 `ENVIRONMENT_CONFIG_SPEC.md`。

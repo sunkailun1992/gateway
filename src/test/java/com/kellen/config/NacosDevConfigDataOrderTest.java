@@ -91,20 +91,17 @@ class NacosDevConfigDataOrderTest {
     }
 
     @Test
-    void allProfilesShareTheConfiguredDevelopmentEndpointDefault() throws Exception {
-        String defaultAddress = null;
+    void everyProfileFailsInsteadOfFallingBackToABuiltInAddress() throws Exception {
         for (String profile : List.of("dev", "test", "prod")) {
-            ProbeResult result = probe(profile, Map.of(), "");
+            ProbeResult result = probe(profile, Map.of(), connectionPropertiesWithoutAddress());
 
-            assertThat(result.exitCode()).as(result.output()).isZero();
-            assertThat(result.output()).contains("RESOLVER_NAMESPACE=github-dev", "CONFIGURATION_READY=true")
-                    .doesNotContain("RESOLVER_ADDRESS=127.0.0.1", "RESOLVER_ADDRESS=localhost");
-            String address = result.output().lines().filter(line -> line.startsWith("RESOLVER_ADDRESS="))
-                    .map(line -> line.substring("RESOLVER_ADDRESS=".length())).findFirst().orElseThrow();
-            assertThat(address).matches("[^\\s:]+:[0-9]+");
-            assertThat(result.output()).contains("FINAL_ADDRESS=" + address);
-            if (defaultAddress == null) defaultAddress = address;
-            assertThat(address).isEqualTo(defaultAddress);
+            assertThat(result.exitCode()).as(result.output()).isNotZero();
+            assertThat(result.output()).contains("Could not resolve placeholder 'GITHUB_NACOS_SERVER_ADDR'")
+                    .doesNotContain("FINAL_ADDRESS=", "CONFIGURATION_READY=true");
+            assertThat(result.output().lines().filter(line -> line.startsWith("RESOLVER_ADDRESS=")))
+                    .as("两个地址变量都没给时，Nacos 连接属性只能拿到未解析的占位符，不能拿到写在仓库里的 host:port")
+                    .isNotEmpty()
+                    .allMatch("RESOLVER_ADDRESS=${GITHUB_NACOS_SERVER_ADDR}"::equals);
         }
     }
 
@@ -179,8 +176,11 @@ class NacosDevConfigDataOrderTest {
     }
 
     private String privateProperties(String addressKey) {
-        return addressKey + "=private-dev.invalid:8848\n"
-                + "GITHUB_NACOS_DEV_NAMESPACE=github-dev\n"
+        return addressKey + "=private-dev.invalid:8848\n" + connectionPropertiesWithoutAddress();
+    }
+
+    private String connectionPropertiesWithoutAddress() {
+        return "GITHUB_NACOS_DEV_NAMESPACE=github-dev\n"
                 + "GITHUB_NACOS_GROUP=PROBE_GROUP\n"
                 + "GITHUB_NACOS_USERNAME=probe-user\n"
                 + "GITHUB_NACOS_PASSWORD=probe-password\n";

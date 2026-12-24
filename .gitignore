@@ -46,3 +46,5 @@ out/
 
 # 本机私有 dev 连接配置，不能进入 Git。
 /config/application-dev.properties
+/config/application-dev.yml
+/config/application-dev.yaml

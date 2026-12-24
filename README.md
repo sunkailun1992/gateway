@@ -118,6 +118,10 @@ http://网关地址/report/v3/api-docs
 - Keycloak：登录注册的发现、Bearer 校验（发现加取公钥）、登录回调校验 ID 令牌（取公钥）各自整体 5 秒，Bearer 校验取公钥另有连接 2 秒、响应 5 秒；超时按“取不到”处理，登录入口回 503，带令牌的请求回 401，登录回调跳登录失败页。
 - 测试：第一套容器测试 `GatewayRedisIT`（真实 Redis，中间隔着 Toxiproxy：超限、两个用户各自的额度、卡住、断开、读不出会话、恢复），只在 CI 跑，汇总检查不许跳过；假 Keycloak 与假后端挪到 `src/testFixtures`，单元测试与容器测试共用。
 
+## Nacos 地址不带默认值（1.5.1 起）
+
+去掉 dev、test、prod 三套配置里 Nacos 地址的默认值（原为开发环境 Nacos 的私网地址，公开仓库不该带）：`custom.nacos-ip` 先读 `GITHUB_NACOS_DEV_SERVER_ADDR`、再读 `GITHUB_NACOS_SERVER_ADDR`，两者都缺时启动即失败（Nacos 配置解析报 `illegal URI: http://${GITHUB_NACOS_SERVER_ADDR}/…`），不再静默连到写在仓库里的地址；值由私有引导文件 `config/application-dev.*`、托管启动的 application.properties 或同名环境变量提供。`NacosDevConfigDataOrderTest` 原来核对三套 profile 共用同一个默认地址，现改为核对两个地址变量都没给时三套 profile 都解析失败、Nacos 连接属性拿不到任何写死的 host:port。生产代码与接口不变。回滚：退回 `1.5.0`（熔断限流那一版，仍带默认地址）。
+
 ## Nacos 配置
 
 核心路由配置只保存在 Nacos 远程配置中心：
@@ -159,7 +163,7 @@ curl -sS "http://<NACOS_ADDR>/nacos/v3/client/cs/config?dataId=gateway-spring.ya
 
 启动本地网关：
 
-在 gateway 仓库根目录启动。默认 profile 为 `dev`，Spring Boot 自动读取本机 `config/application-dev.properties` 的五个 `GITHUB_NACOS_*` 连接键；该文件权限为 `0600`，已忽略，不提交真实地址或密码。无需修改 `application.yml` 或预先 export，OS 环境变量仍优先。IDE working directory 也设为本仓库根目录。按当前开发环境约定，三个 profile 均连接个人 `github-dev`；`test`/`prod` 不读取 dev 私有文件，仍使用相同的 Nacos dev 连接变量与既有默认值，不回落到 localhost。
+在 gateway 仓库根目录启动。默认 profile 为 `dev`，Spring Boot 自动读取本机私有引导文件 `config/application-dev.yml`（也可用 `.yaml`，旧的 `.properties` 仍兼容）的五个 `GITHUB_NACOS_*` 连接键；该文件权限为 `0600`，已忽略，不提交真实地址或密码。无需修改 `application.yml` 或预先 export，OS 环境变量仍优先。IDE working directory 也设为本仓库根目录。按当前开发环境约定，三个 profile 均连接个人 `github-dev`；`test`/`prod` 不读取 dev 私有文件，仍使用相同的 Nacos dev 连接变量；地址不带默认值，两个地址变量都没提供时启动失败，不会连到 localhost 或任何写在仓库里的地址。变量设成空串不算没提供：不报错、也不再读下一个变量，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
 
 ```bash
 ./gradlew bootRun
@@ -215,7 +219,7 @@ AI 新增或修改代码时，注释要让人看懂这段代码 AI 为什么这�
 
 ## HTTP安全日志与全链观测
 
-当前服务版本为 `1.1.7`，精确消费轻量 `com:fleet-observability:0.1.2`，由公共模块为 WebFlux 请求生成安全终态事件。共享日志配置必须同时设置 `logging.structured.json.context.include=false`，由固定安全成员 SPI 合并业务 KVP 与合法 trace/span 身份，避免 MDC 同名键导致 ECS 整条编码失败。未知 MDC、原始日志正文、异常正文和堆栈仍不输出；普通错误仅保留安全 logger/异常类名摘要。HTTP 正文只按路由与类型白名单投影，流式内容默认省略。
+本节写于服务版本 `1.1.7`（当时精确消费轻量 `com:fleet-observability:0.1.2`），当前版本与依赖以 `build.gradle` 为准。公共模块为 WebFlux 请求生成安全终态事件。共享日志配置必须同时设置 `logging.structured.json.context.include=false`，由固定安全成员 SPI 合并业务 KVP 与合法 trace/span 身份，避免 MDC 同名键导致 ECS 整条编码失败。未知 MDC、原始日志正文、异常正文和堆栈仍不输出；普通错误仅保留安全 logger/异常类名摘要。HTTP 正文只按路由与类型白名单投影，流式内容默认省略。
 
 该模块仅依赖 JSON、SLF4J 和 OTel API；构建不引入完整 `utils` 或业务存储能力。CI 先独立发布轻量子模块到 Maven Local，再编译网关。固定部署包名仍为 `gateway.jar`，`applicationVersion` 纳入 `bootJar` 输入，版本变化必须重新生成 Manifest。目标环境日志、Trace、HTTP/SSE透传与原生IDE启动需要独立验收。
 
