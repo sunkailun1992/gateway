@@ -16,6 +16,7 @@ import java.io.File;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -24,19 +25,25 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 用真实 Boot 默认搜索路径、操作系统环境和 Nacos 配置绑定验证 dev 私有文件的加载顺序。
- * 子进程只读取临时目录中的假配置；probe 协议不创建 Nacos 客户端或访问网络。
+ * 用真实 Boot 默认搜索路径、操作系统环境和 Nacos 配置绑定验证“连哪个环境只看部署时给的变量”：dev 私有文件与进程环境变量的先后、
+ * 三个 profile 写法相同、缺了不落到任何默认环境。子进程只读取临时目录中的假配置；probe 协议不创建 Nacos 客户端或访问网络。
  */
 class NacosDevConfigDataOrderTest {
+
+    private static final String PRIVATE_ADDRESS = "private-dev.invalid:8848";
+    private static final String PRIVATE_NAMESPACE = "probe-private";
+    /** 服务器、容器与 Kubernetes 的给法：进程环境变量。 */
+    private static final Map<String, String> PROCESS_ENVIRONMENT = Map.of(
+            "GITHUB_NACOS_SERVER_ADDR", "process.invalid:8848", "GITHUB_NACOS_NAMESPACE", "probe-process");
 
     @TempDir
     Path temporaryDirectory;
 
     @Test
     void devPrivateFileIsVisibleBeforeNacosResolverBindsConnectionProperties() throws Exception {
-        ProbeResult result = probe("dev", Map.of(), privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR"));
+        ProbeResult result = probe("dev", Map.of(), privateProperties());
 
-        assertSuccessfulDev(result, "private-dev.invalid:8848");
+        assertConnected(result, PRIVATE_ADDRESS, PRIVATE_NAMESPACE);
         assertThat(result.output()).contains("RESOLVER_GROUP=PROBE_GROUP", "RESOLVER_USERNAME_PRESENT=true",
                 "RESOLVER_PASSWORD_PRESENT=true", "PRIVATE_DEV_FILE_PRESENT=true");
     }
@@ -45,81 +52,96 @@ class NacosDevConfigDataOrderTest {
     @Test
     void devPrivateYamlFileIsVisibleBeforeNacosResolverBindsConnectionProperties() throws Exception {
         ProbeResult result = probe("dev", Map.of(), "application-dev.yml",
-                privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR").replaceAll("(?m)^([^=\\n]+)=(.*)$", "$1: \"$2\""));
+                privateProperties().replaceAll("(?m)^([^=\\n]+)=(.*)$", "$1: \"$2\""));
 
-        assertSuccessfulDev(result, "private-dev.invalid:8848");
+        assertConnected(result, PRIVATE_ADDRESS, PRIVATE_NAMESPACE);
         assertThat(result.output()).contains("RESOLVER_GROUP=PROBE_GROUP", "RESOLVER_USERNAME_PRESENT=true",
                 "RESOLVER_PASSWORD_PRESENT=true", "PRIVATE_DEV_FILE_PRESENT=true");
     }
 
     @Test
-    void sharedAddressVariableRemainsAnExplicitFallback() throws Exception {
-        ProbeResult result = probe("dev", Map.of(), privateProperties("GITHUB_NACOS_SERVER_ADDR"));
+    void operatingSystemEnvironmentOverridesPrivateDevProperties() throws Exception {
+        ProbeResult result = probe("dev", PROCESS_ENVIRONMENT, privateProperties());
 
-        assertSuccessfulDev(result, "private-dev.invalid:8848");
+        assertConnected(result, "process.invalid:8848", "probe-process");
+        assertThat(result.output()).doesNotContain(PRIVATE_ADDRESS, PRIVATE_NAMESPACE);
     }
 
+    /** 旧变量名只指向开发环境：留着它们会让另一个环境的进程悄悄连回开发环境，所以一个都不再读。 */
     @Test
-    void operatingSystemEnvironmentOverridesPrivateDevProperties() throws Exception {
-        ProbeResult result = probe("dev", Map.of("GITHUB_NACOS_DEV_SERVER_ADDR", "os-dev.invalid:8848"),
-                privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR"));
+    void retiredDevSpecificVariablesAreNoLongerRead() throws Exception {
+        ProbeResult result = probe("dev", Map.of("GITHUB_NACOS_DEV_SERVER_ADDR", "retired.invalid:8848",
+                "GITHUB_NACOS_DEV_NAMESPACE", "probe-retired"), privateProperties());
 
-        assertSuccessfulDev(result, "os-dev.invalid:8848");
-        assertThat(result.output()).doesNotContain("RESOLVER_ADDRESS=private-dev.invalid:8848");
+        assertConnected(result, PRIVATE_ADDRESS, PRIVATE_NAMESPACE);
+        assertThat(result.output()).doesNotContain("retired.invalid", "probe-retired");
     }
 
     @Test
     void additionalProfilesKeepTheDevPrivateFileAvailable() throws Exception {
-        ProbeResult result = probe("dev,extra", Map.of(), privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR"));
+        ProbeResult result = probe("dev,extra", Map.of(), privateProperties());
 
-        assertSuccessfulDev(result, "private-dev.invalid:8848");
+        assertConnected(result, PRIVATE_ADDRESS, PRIVATE_NAMESPACE);
         assertThat(result.output()).contains("ACTIVE_PROFILES=dev,extra");
     }
 
     @Test
-    void otherProfilesKeepGithubDevConnectionWithoutReadingThePrivateDevFile() throws Exception {
+    void otherProfilesTakeTheConnectionFromTheProcessEnvironmentOnly() throws Exception {
         for (String profile : List.of("test", "prod")) {
-            ProbeResult result = probe(profile,
-                    Map.of("GITHUB_NACOS_DEV_SERVER_ADDR", "shared-dev.invalid:8848"),
-                    privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR"));
+            ProbeResult result = probe(profile, PROCESS_ENVIRONMENT, privateProperties());
 
-            assertThat(result.exitCode()).as(result.output()).isZero();
-            assertThat(result.output()).contains("RESOLVER_ADDRESS=shared-dev.invalid:8848",
-                    "RESOLVER_NAMESPACE=github-dev", "PRIVATE_DEV_FILE_PRESENT=false");
-            assertThat(result.output()).doesNotContain("private-dev.invalid", "RESOLVER_GROUP=PROBE_GROUP");
+            assertConnected(result, "process.invalid:8848", "probe-process");
+            assertThat(result.output()).contains("PRIVATE_DEV_FILE_PRESENT=false")
+                    .doesNotContain(PRIVATE_ADDRESS, PRIVATE_NAMESPACE, "RESOLVER_GROUP=PROBE_GROUP");
         }
     }
 
     @Test
     void explicitSpringProfileOverridesTheAppEnvDefault() throws Exception {
-        ProbeResult result = probe("dev", Map.of("SPRING_PROFILES_ACTIVE", "test",
-                        "GITHUB_NACOS_DEV_SERVER_ADDR", "shared-dev.invalid:8848"),
-                privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR"));
+        Map<String, String> environment = new HashMap<>(PROCESS_ENVIRONMENT);
+        environment.put("SPRING_PROFILES_ACTIVE", "test");
+        ProbeResult result = probe("dev", environment, privateProperties());
 
-        assertThat(result.exitCode()).as(result.output()).isZero();
-        assertThat(result.output()).contains("ACTIVE_PROFILES=test", "RESOLVER_ADDRESS=shared-dev.invalid:8848",
-                "RESOLVER_NAMESPACE=github-dev", "PRIVATE_DEV_FILE_PRESENT=false");
+        assertConnected(result, "process.invalid:8848", "probe-process");
+        assertThat(result.output()).contains("ACTIVE_PROFILES=test", "PRIVATE_DEV_FILE_PRESENT=false");
     }
 
     @Test
     void everyProfileFailsInsteadOfFallingBackToABuiltInAddress() throws Exception {
         for (String profile : List.of("dev", "test", "prod")) {
-            ProbeResult result = probe(profile, Map.of(), connectionPropertiesWithoutAddress());
+            ProbeResult result = probe(profile, Map.of("GITHUB_NACOS_NAMESPACE", "probe-process"), otherConnectionProperties());
 
-            assertThat(result.exitCode()).as(result.output()).isNotZero();
-            assertThat(result.output()).contains("Could not resolve placeholder 'GITHUB_NACOS_SERVER_ADDR'")
-                    .doesNotContain("FINAL_ADDRESS=", "CONFIGURATION_READY=true");
-            assertThat(result.output().lines().filter(line -> line.startsWith("RESOLVER_ADDRESS=")))
-                    .as("两个地址变量都没给时，Nacos 连接属性只能拿到未解析的占位符，不能拿到写在仓库里的 host:port")
-                    .isNotEmpty()
-                    .allMatch("RESOLVER_ADDRESS=${GITHUB_NACOS_SERVER_ADDR}"::equals);
+            assertUnresolved(result, "RESOLVER_ADDRESS=", "GITHUB_NACOS_SERVER_ADDR");
+            assertThat(result.output()).doesNotContain("FINAL_ADDRESS=");
         }
     }
 
-    private void assertSuccessfulDev(ProbeResult result, String address) {
+    /** 命名空间就是环境名：没给时 Nacos 客户端只能拿到没解析的占位符，不能拿到写在仓库里的某个环境。 */
+    @Test
+    void everyProfileFailsInsteadOfFallingBackToABuiltInEnvironment() throws Exception {
+        for (String profile : List.of("dev", "test", "prod")) {
+            ProbeResult result = probe(profile, Map.of("GITHUB_NACOS_SERVER_ADDR", "process.invalid:8848"),
+                    otherConnectionProperties());
+
+            assertUnresolved(result, "RESOLVER_NAMESPACE=", "GITHUB_NACOS_NAMESPACE");
+            assertThat(result.output()).doesNotContain("FINAL_NAMESPACE=");
+        }
+    }
+
+    private void assertConnected(ProbeResult result, String address, String namespace) {
         assertThat(result.exitCode()).as(result.output()).isZero();
         assertThat(result.output()).contains("RESOLVER_ADDRESS=" + address, "FINAL_ADDRESS=" + address,
-                "RESOLVER_NAMESPACE=github-dev", "CONFIGURATION_READY=true");
+                "RESOLVER_NAMESPACE=" + namespace, "FINAL_NAMESPACE=" + namespace, "CONFIGURATION_READY=true");
+    }
+
+    private void assertUnresolved(ProbeResult result, String resolverLine, String variable) {
+        assertThat(result.exitCode()).as(result.output()).isNotZero();
+        assertThat(result.output()).contains("Could not resolve placeholder '" + variable + "'")
+                .doesNotContain("CONFIGURATION_READY=true");
+        assertThat(result.output().lines().filter(line -> line.startsWith(resolverLine)))
+                .as("部署方没给 " + variable + " 时，Nacos 连接属性只能拿到未解析的占位符，不能拿到写在仓库里的值")
+                .isNotEmpty()
+                .allMatch((resolverLine + "${" + variable + "}")::equals);
     }
 
     private ProbeResult probe(String appEnv, Map<String, String> environmentOverrides, String properties)
@@ -191,13 +213,14 @@ class NacosDevConfigDataOrderTest {
         return String.join(File.pathSeparator, entries);
     }
 
-    private String privateProperties(String addressKey) {
-        return addressKey + "=private-dev.invalid:8848\n" + connectionPropertiesWithoutAddress();
+    private String privateProperties() {
+        return "GITHUB_NACOS_SERVER_ADDR=" + PRIVATE_ADDRESS + "\nGITHUB_NACOS_NAMESPACE=" + PRIVATE_NAMESPACE + "\n"
+                + otherConnectionProperties();
     }
 
-    private String connectionPropertiesWithoutAddress() {
-        return "GITHUB_NACOS_DEV_NAMESPACE=github-dev\n"
-                + "GITHUB_NACOS_GROUP=PROBE_GROUP\n"
+    /** 不含地址与命名空间的其余连接属性。 */
+    private String otherConnectionProperties() {
+        return "GITHUB_NACOS_GROUP=PROBE_GROUP\n"
                 + "GITHUB_NACOS_USERNAME=probe-user\n"
                 + "GITHUB_NACOS_PASSWORD=probe-password\n";
     }
@@ -214,6 +237,7 @@ class NacosDevConfigDataOrderTest {
             System.out.println("ACTIVE_PROFILES=" + String.join(",", environment.getActiveProfiles()));
             System.out.println("PRIVATE_DEV_FILE_PRESENT=" + environment.containsProperty("GITHUB_NACOS_USERNAME"));
             System.out.println("FINAL_ADDRESS=" + environment.getRequiredProperty("custom.nacos-ip"));
+            System.out.println("FINAL_NAMESPACE=" + environment.getRequiredProperty("custom.namespace"));
             System.out.println("CONFIGURATION_READY=true");
         }
 

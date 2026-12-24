@@ -285,7 +285,7 @@ public class GatewaySecurityConfig {
 
     /**
      * TokenRelay 用的授权客户端管理器：会话里的访问令牌到期（含缺省 60 秒时钟偏差）时用刷新令牌续期。
-     * github-dev 域不轮换刷新令牌，并发续期互不影响。
+     * 各环境的 Keycloak 域都不轮换刷新令牌，并发续期互不影响。
      *
      * @param clients           客户端注册
      * @param authorizedClients 已授权客户端仓库

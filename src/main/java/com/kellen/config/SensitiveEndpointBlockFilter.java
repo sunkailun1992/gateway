@@ -2,6 +2,7 @@ package com.kellen.config;
 
 import com.kellen.security.http.HttpAccessDecision;
 import com.kellen.security.http.HttpAccessPolicy;
+import com.kellen.security.http.HttpAccessReason;
 import com.kellen.security.http.HttpIdentityDecisions;
 import com.kellen.security.http.HttpSecurityPolicy;
 import com.kellen.security.identity.SecurityMode;
@@ -125,19 +126,29 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
 
     /**
      * 独立管理服务器只允许探活和受令牌保护的 GET Prometheus；不受远程 exposure=* 扩大。内部 HTTP 的安全模式不是 off 时先按管理路由核对
-     * 调用方证书身份（只许 prometheus、dev-tools）：strict 回 403，permissive 记“本该拒绝”后照常往下走；运维令牌照旧。
+     * 调用方证书身份（只许 prometheus、dev-tools）：strict 回 403，permissive 记“本该拒绝”后照常往下走；运维令牌照旧。策略开了
+     * {@code anonymous-probes} 时，没有证书的 GET 存活、就绪探针不核对身份（Kubernetes 的 kubelet 探针不带客户端证书），
+     * 记 {@code allowed} 与原因 {@code anonymous_probe}；出示了证书的照旧核对。
      */
     private Mono<Void> managementRequest(ServerWebExchange exchange, WebFilterChain chain) {
         if (accessPolicy != null && SecurityStartupModes.of("http").orElse(SecurityMode.OFF) != SecurityMode.OFF) {
-            HttpAccessDecision decision = accessPolicy.check(HttpSecurityPolicy.MANAGEMENT_ROUTE, peer(exchange.getRequest()));
-            if (decision.allowed()) {
-                HttpIdentityDecisions.record("server", decision, "allowed");
-            } else if (accessPolicy.effectiveMode() == SecurityMode.STRICT) {
-                HttpIdentityDecisions.record("server", decision, "rejected");
-                exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
-                return exchange.getResponse().setComplete();
+            Optional<SpiffeId> peer = peer(exchange.getRequest());
+            if (peer.isEmpty() && accessPolicy.anonymousProbe(exchange.getRequest().getMethod().name(),
+                    exchange.getRequest().getPath().pathWithinApplication().value())) {
+                // 路径按原样比对：只认这两个探针路径，放行后仍走下面的端点白名单；不带调用方身份。
+                HttpIdentityDecisions.record("server", new HttpAccessDecision(HttpSecurityPolicy.MANAGEMENT_ROUTE,
+                        HttpAccessReason.ANONYMOUS_PROBE, peer), "allowed");
             } else {
-                HttpIdentityDecisions.record("server", decision, "would_reject");
+                HttpAccessDecision decision = accessPolicy.check(HttpSecurityPolicy.MANAGEMENT_ROUTE, peer);
+                if (decision.allowed()) {
+                    HttpIdentityDecisions.record("server", decision, "allowed");
+                } else if (accessPolicy.effectiveMode() == SecurityMode.STRICT) {
+                    HttpIdentityDecisions.record("server", decision, "rejected");
+                    exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+                    return exchange.getResponse().setComplete();
+                } else {
+                    HttpIdentityDecisions.record("server", decision, "would_reject");
+                }
             }
         }
         String base = environment.getProperty("management.endpoints.web.base-path", "/actuator");

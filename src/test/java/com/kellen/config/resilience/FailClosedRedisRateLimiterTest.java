@@ -42,11 +42,11 @@ class FailClosedRedisRateLimiterTest {
 
     private static final String ROUTE = "github-rag";
 
-    /** Nacos {@code logging.yml}（模板在 utils 的 {@code ops/github-dev/nacos/DEFAULT_GROUP}）里设成 {@code OFF} 的日志器。 */
+    /** Nacos {@code logging.yml}（模板在 utils 的 {@code ops/nacos/DEFAULT_GROUP}）里设成 {@code OFF} 的日志器。 */
     private static final String LOGGER_SWITCHED_OFF_IN_NACOS = "com.kellen.config.resilience.FailClosedRedisRateLimiter";
 
     /** 两条守护用例失败时给出的提示：只改上面这个名字不算完，线上关掉的是模板里那一行。 */
-    private static final String SYNC_THE_TEMPLATE = "同步改 utils 模板 ops/github-dev/nacos/DEFAULT_GROUP/logging.yml 里设成 OFF 的日志器并重新发布 Nacos，"
+    private static final String SYNC_THE_TEMPLATE = "同步改 utils 模板 ops/nacos/DEFAULT_GROUP/logging.yml 里设成 OFF 的日志器并重新发布 Nacos，"
             + "否则官方那条带堆栈和 Redis 地址的 ERROR 会回来";
 
     private final ReactiveStringRedisTemplate redis = mock(ReactiveStringRedisTemplate.class);

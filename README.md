@@ -46,7 +46,7 @@
 
 网关在路由前固定拦截自身及后端转发路径中的 Actuator 管理端点，返回 404；只保留根路径 `/actuator/health` 与 liveness/readiness 探针。这一层只按路径拦截，登录与令牌由安全链处理，业务鉴权仍由后端负责。独立管理端口只允许探活和带有效 `actuatorReq` 的 Prometheus GET，其余管理入口固定 404，详见 [监控采集与回滚](docs/fleet-observability.md)。Swagger UI / OpenAPI 在 `prod` profile 默认关闭，其它 profile 默认开启，可通过个人 Nacos `gateway.exposure.api-docs-enabled` 显式控制。此过滤不替代来源白名单、CORS 或后端授权。
 
-当前远程 Nacos `gateway-spring.yaml`（模板在 `../utils/ops/github-dev/nacos/DEFAULT_GROUP/gateway-spring.yaml`）的默认过滤器与路由：
+当前远程 Nacos `gateway-spring.yaml`（模板在 `../utils/ops/nacos/DEFAULT_GROUP/gateway-spring.yaml`）的默认过滤器与路由：
 
 ```text
 default-filters（按顺序作用于全部路由）：
@@ -91,7 +91,7 @@ http://网关地址/report/v3/api-docs
 
 ## 内部 HTTP mTLS（1.4.0 起）
 
-服务身份第二期：网关引入 `com:fleet-identity`（不依赖 utils 与 Servlet），模式跟随 Nacos `FLEET_SECURITY/fleet-security-policy.yaml` 的 `fleet.security.http.mode`（必需导入，读不到就启动失败）。
+服务身份第二期：网关引入 `com:fleet-identity`（不依赖 utils 与 Servlet），模式跟随 Nacos `FLEET_SECURITY/fleet-security-policy.yaml` 的 `fleet.security.http.mode`（非 optional 导入：连不上配置中心时启动失败）。
 
 - 主端口 7100 是浏览器入口，保持明文（`fleet.security.http.server-tls: false`）。
 - 转发到各服务：HTTP 启动模式不是 off 时，转发用的 HttpClient 出示网关证书（`spiffe://github-dev/gateway`，进程内续期），按路由本身 `lb://<服务>` 的稳定服务名核对上游证书身份（灰度实例也出示稳定身份）；不符或不是 TLS 时请求不发出、回 502，记 `fleet.http.identity.decisions{side=client, reason=server_mismatch}`。
@@ -127,9 +127,17 @@ http://网关地址/report/v3/api-docs
 限流用的 Redis 不可用、回 503 时的那行 WARN，末尾加上最里层异常的类名：`限流用的 Redis 不可用，回 503：路由 <路由>，<异常类名>`。只有类名，不带异常消息和地址；限流器没记下原因时写“未知”。官方限流器自己那条出错日志带堆栈，堆栈里有 Redis 的地址，线上已在 Nacos `logging.yml` 里按日志器名 `com.kellen.config.resilience.FailClosedRedisRateLimiter` 关掉，查原因靠这一行。
 
 - 做法：`FailClosedRedisRateLimiter` 把交给官方限流器的 Redis 客户端包一层，执行脚本出错时记下异常，每次调用各记各的。响应、状态码、计数与告警不变。
-- 这个类改名或换包，要同步改 utils 模板 `ops/github-dev/nacos/DEFAULT_GROUP/logging.yml` 里设成 `OFF` 的那一行并重新发布 Nacos。`FailClosedRedisRateLimiterTest` 有两条用例钉着这个名字；升级网关后官方限流器要是换了日志器，也是这里先红。
+- 这个类改名或换包，要同步改 utils 模板 `ops/nacos/DEFAULT_GROUP/logging.yml` 里设成 `OFF` 的那一行并重新发布 Nacos。`FailClosedRedisRateLimiterTest` 有两条用例钉着这个名字；升级网关后官方限流器要是换了日志器，也是这里先红。
 - 测试：单元测试之外，`GatewayRedisIT` 在真实的卡住与断开下核对每个被拒的请求都有这一行、末尾是异常类名。取址顺序测试另补一例 YAML 形式的私有引导文件（`config/application-dev.yml`，本机实际在用的形式）。
 - 没有配置与数据库变更。回滚：退回 `1.5.1`。
+
+## 环境由部署时给、管理端口的匿名探针（1.6.0 起）
+
+- 三个 profile 的 Nacos 地址只读 `GITHUB_NACOS_SERVER_ADDR`，命名空间（也就是环境名）只读 `GITHUB_NACOS_NAMESPACE`，都不带默认值，仓库里不再写环境名；`GITHUB_NACOS_DEV_SERVER_ADDR`、`GITHUB_NACOS_DEV_NAMESPACE` 不再读，升级前先把私有引导文件或进程环境里的键名改过来、补上命名空间。同一份制品靠这组变量部署到任意环境：开发机用私有引导文件，服务器与容器用进程环境变量，Kubernetes 用 values 与 Secret。`Nacos 地址不带默认值` 一节里“先读 `GITHUB_NACOS_DEV_SERVER_ADDR`”的读取顺序到此为止。
+- `com:fleet-identity` 升到 `1.3.0`：可以用 Kubernetes 服务账号令牌向 OpenBao 取证（`fleet.security.identity.openbao.bootstrap=kubernetes`），信任包可以放在私有目录之外。
+- 管理端口（17100）按策略文件的 `fleet.security.http.anonymous-probes` 放行没有证书的 `GET /actuator/health/liveness` 与 `/readiness`，记一条 `anonymous_probe`；缺省关，给 Kubernetes 的探针用。出示了证书的调用方照旧按管理路由核对，Prometheus 等其余路径不变。
+- `environment` 指标标签缺省取环境名（`custom.namespace`），不再写死开发环境的名字，`observability.environment` 照旧可以覆盖。
+- 回滚：退回 `1.5.2`（fleet-identity `1.2.0`）并把键名改回去（utils 的配置校验脚本只认新键名，各仓库与 utils 一起退）；策略文件里多出来的 `anonymous-probes` 旧版忽略。
 
 ## Nacos 配置
 

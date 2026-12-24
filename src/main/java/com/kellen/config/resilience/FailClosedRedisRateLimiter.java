@@ -22,7 +22,7 @@ import java.util.function.Consumer;
  *
  * <p>为什么出错：父类把 Redis 的异常吞掉了，只记一条带堆栈的 ERROR，堆栈里有 Redis 的地址。它的日志器按运行时的类取名，
  * 也就是本类的全名，线上在 Nacos 的 {@code logging.yml} 里按这个名字设成了 {@code OFF}（模板在 utils 的
- * {@code ops/github-dev/nacos/DEFAULT_GROUP}）。本类改名或换包要同步改模板并重新发布，{@code FailClosedRedisRateLimiterTest}
+ * {@code ops/nacos/DEFAULT_GROUP}）。本类改名或换包要同步改模板并重新发布，{@code FailClosedRedisRateLimiterTest}
  * 有两条用例钉着这个名字。原因改由这里交出去：交给父类的 Redis 客户端包了一层，执行脚本出错时记下异常，拒绝时把最里层异常的
  * 类名放进 {@link RateLimiterUnavailableException}，只有类名，不带消息。每次调用各记各的，记录位随这次订阅的 Reactor 上下文走。</p>
  *

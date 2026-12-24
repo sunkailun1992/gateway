@@ -42,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * 网关的独立管理端口（17100）改 HTTPS（网关证书，要客户端证书但不强制），按管理路由核对调用方：只许 prometheus、dev-tools，strict
- * 下其他身份或没证书回 403，permissive 只记“本该拒绝”；运维令牌 {@code actuatorReq} 照旧。
+ * 下其他身份或没证书回 403，permissive 只记“本该拒绝”；运维令牌 {@code actuatorReq} 照旧。策略开了 {@code anonymous-probes} 时，
+ * 没有证书的 GET 存活、就绪探针放行（Kubernetes 的 kubelet 探针不带客户端证书），其余照旧。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.config.name=observability-isolated", "spring.cloud.nacos.config.enabled=false",
@@ -50,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.cloud.service-registry.auto-registration.enabled=false",
         "server.address=127.0.0.1", "management.server.address=127.0.0.1",
         "management.endpoints.web.exposure.include=health,prometheus", "management.health.redis.enabled=false",
+        "management.endpoint.health.probes.enabled=true",
         "security.actuator.token=synthetic-actuator-token",
         "spring.application.name=gateway", "fleet.security.trust-domain=github-dev",
         "fleet.security.http.mode=permissive", "fleet.security.http.server-tls=false",
@@ -131,17 +133,71 @@ class GatewayManagementMtlsTest {
         assertThat(wouldReject.count()).isEqualTo(1.0);
     }
 
+    /**
+     * 策略开了匿名探针：没有证书时只放行 GET 的存活与就绪两个路径，记 anonymous_probe；别的路径、别的方法、路径多一段都照旧 403。
+     */
+    @Test
+    void strictLetsAnonymousProbesThroughWhenThePolicyTurnsThemOn() throws Exception {
+        push("strict", true);
+
+        assertThat(status(noClientCert(), "/actuator/health/liveness", null)).isEqualTo(200);
+        assertThat(status(noClientCert(), "/actuator/health/readiness", null)).isEqualTo(200);
+        assertThat(decisions("allowed", "anonymous_probe")).isEqualTo(2.0);
+        assertThat(status(noClientCert(), "/actuator/health", null)).as("不是探针路径").isEqualTo(403);
+        assertThat(status(noClientCert(), "/actuator/health/liveness/", null)).as("路径按原样比对，多一段不算").isEqualTo(403);
+        assertThat(status(noClientCert(), "/actuator/prometheus", "synthetic-actuator-token")).isEqualTo(403);
+        assertThat(status(noClientCert(), "POST", "/actuator/health/liveness", null)).as("只放行 GET").isEqualTo(403);
+        assertThat(decisions("rejected", "no_identity")).isEqualTo(4.0);
+        assertThat(decisions("allowed", "anonymous_probe")).isEqualTo(2.0);
+    }
+
+    @Test
+    void strictRejectsAnonymousProbesByDefault() throws Exception {
+        push("strict");
+
+        assertThat(status(noClientCert(), "/actuator/health/liveness", null)).isEqualTo(403);
+        assertThat(status(noClientCert(), "/actuator/health/readiness", null)).isEqualTo(403);
+        assertThat(status(clientCert("prometheus"), "/actuator/health/liveness", null)).as("探针端点本身开着，拦下的是没有证书").isEqualTo(200);
+        assertThat(decisions("allowed", "anonymous_probe")).isZero();
+    }
+
+    /** 出示了证书就按调用方身份核对，不因为路径是探针而放宽：不在管理路由名单里的调用方照旧 403。 */
+    @Test
+    void aCallerWithACertificateIsStillCheckedOnTheProbePaths() throws Exception {
+        push("strict", true);
+
+        assertThat(status(clientCert("gateway"), "/actuator/health/liveness", null)).isEqualTo(403);
+        assertThat(status(clientCert("prometheus"), "/actuator/health/liveness", null)).isEqualTo(200);
+        assertThat(decisions("allowed", "anonymous_probe")).isZero();
+        assertThat(decisions("rejected", "caller_not_allowed")).isEqualTo(1.0);
+    }
+
     private void push(String mode) {
+        push(mode, false);
+    }
+
+    private void push(String mode, boolean anonymousProbes) {
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("pushed-http-mode",
-                Map.of("fleet.security.http.mode", mode)));
-        context.publishEvent(new EnvironmentChangeEvent(context, Set.of("fleet.security.http.mode")));
+                Map.of("fleet.security.http.mode", mode, "fleet.security.http.anonymous-probes", anonymousProbes)));
+        context.publishEvent(new EnvironmentChangeEvent(context,
+                Set.of("fleet.security.http.mode", "fleet.security.http.anonymous-probes")));
+    }
+
+    private double decisions(String result, String reason) {
+        Counter counter = registry.find("fleet.http.identity.decisions").tags("side", "server", "route", "management",
+                "result", result, "reason", reason).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     private static int status(SSLContext tls, String path, String token) throws Exception {
+        return status(tls, "GET", path, token);
+    }
+
+    private static int status(SSLContext tls, String method, String path, String token) throws Exception {
         try (HttpClient client = HttpClient.newBuilder().sslContext(tls).version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5)).build()) {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + MANAGEMENT_PORT + path))
-                    .timeout(Duration.ofSeconds(10)).GET();
+                    .timeout(Duration.ofSeconds(10)).method(method, HttpRequest.BodyPublishers.noBody());
             if (token != null) {
                 request.header("actuatorReq", token);
             }

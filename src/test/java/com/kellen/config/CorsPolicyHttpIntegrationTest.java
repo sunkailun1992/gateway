@@ -83,6 +83,25 @@ class CorsPolicyHttpIntegrationTest {
         assertThat(BACKEND.receivedPaths()).isEmpty();
     }
 
+    /**
+     * 管理台来源在共享地址表里是一个逗号分隔的值，网关的配置只引用它（换地址只改地址表那一处）：绑定后每个来源各自放行，没列的照旧拒绝。
+     */
+    @Test
+    void commaSeparatedOriginsReferencedFromTheSharedAddressTableAreEachAllowed() {
+        String console = "https://console.example.test";
+        policy(Map.of("custom.admin-web-origins", ADMIN + ", " + console,
+                "gateway.cors.allowed-origins", "${custom.admin-web-origins}", "gateway.cors.allow-credentials", true));
+        for (String origin : new String[]{ADMIN, console}) {
+            client.options().uri("/report/records").header("Origin", origin)
+                    .header("Access-Control-Request-Method", "GET").exchange()
+                    .expectStatus().isOk().expectHeader().valueEquals("Access-Control-Allow-Origin", origin);
+        }
+        client.options().uri("/report/records").header("Origin", "https://evil.example.test")
+                .header("Access-Control-Request-Method", "GET").exchange()
+                .expectStatus().isForbidden().expectHeader().doesNotExist("Access-Control-Allow-Origin");
+        assertThat(BACKEND.receivedPaths()).isEmpty();
+    }
+
     @Test
     void emptyAllowlistDeniesCrossOriginButDoesNotChangeOrdinaryRouting() {
         policy(Map.of());
