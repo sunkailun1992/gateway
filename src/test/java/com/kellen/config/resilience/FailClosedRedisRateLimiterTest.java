@@ -17,9 +17,11 @@ import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,6 +44,10 @@ class FailClosedRedisRateLimiterTest {
 
     /** Nacos {@code logging.yml}（模板在 utils 的 {@code ops/github-dev/nacos/DEFAULT_GROUP}）里设成 {@code OFF} 的日志器。 */
     private static final String LOGGER_SWITCHED_OFF_IN_NACOS = "com.kellen.config.resilience.FailClosedRedisRateLimiter";
+
+    /** 两条守护用例失败时给出的提示：只改上面这个名字不算完，线上关掉的是模板里那一行。 */
+    private static final String SYNC_THE_TEMPLATE = "同步改 utils 模板 ops/github-dev/nacos/DEFAULT_GROUP/logging.yml 里设成 OFF 的日志器并重新发布 Nacos，"
+            + "否则官方那条带堆栈和 Redis 地址的 ERROR 会回来";
 
     private final ReactiveStringRedisTemplate redis = mock(ReactiveStringRedisTemplate.class);
 
@@ -109,6 +115,31 @@ class FailClosedRedisRateLimiterTest {
         assertThat(causeOf(limiter.isAllowed(ROUTE, "user:kc-user-2"))).isEqualTo(RateLimiterUnavailableException.UNKNOWN_CAUSE);
     }
 
+    /**
+     * 几次调用同时在途，也各记各的：甲先订阅、最后才出错，乙后订阅、先出错，丙没有出错、Redis 直接答出 −1。记录位要是几次调用共用，
+     * 丙会带上乙的原因。三次的回答由测试手动放出，不靠时间。
+     */
+    @Test
+    void callsInFlightTogetherKeepTheirOwnCauses() {
+        FailClosedRedisRateLimiter limiter = limiter(true);
+        Sinks.One<List<Long>> first = Sinks.one();
+        Sinks.One<List<Long>> second = Sinks.one();
+        Sinks.One<List<Long>> third = Sinks.one();
+        doReturn(first.asMono().flux(), second.asMono().flux(), third.asMono().flux())
+                .when(redis).execute(same(script), anyList(), anyList());
+        CompletableFuture<RateLimiter.Response> a = limiter.isAllowed(ROUTE, "user:kc-user-1").toFuture();
+        CompletableFuture<RateLimiter.Response> b = limiter.isAllowed(ROUTE, "user:kc-user-2").toFuture();
+        CompletableFuture<RateLimiter.Response> c = limiter.isAllowed(ROUTE, "user:kc-user-3").toFuture();
+
+        second.emitError(new QueryTimeoutException("Redis command timed out"), Sinks.EmitFailureHandler.FAIL_FAST);
+        third.emitValue(List.of(1L, -1L), Sinks.EmitFailureHandler.FAIL_FAST);
+        first.emitError(new RedisConnectionFailureException("Unable to connect to Redis"), Sinks.EmitFailureHandler.FAIL_FAST);
+
+        assertThat(causeOf(Mono.fromFuture(a))).isEqualTo("RedisConnectionFailureException");
+        assertThat(causeOf(Mono.fromFuture(b))).isEqualTo("QueryTimeoutException");
+        assertThat(causeOf(Mono.fromFuture(c))).isEqualTo(RateLimiterUnavailableException.UNKNOWN_CAUSE);
+    }
+
     @Test
     void aMissingCauseTypeReadsAsUnknown() {
         assertThat(new RateLimiterUnavailableException().causeType()).isEqualTo("未知");
@@ -120,7 +151,8 @@ class FailClosedRedisRateLimiterTest {
     /** 本类改名或换包，要同步改 utils 模板里设成 OFF 的日志器并重新发布，否则官方那条带堆栈和 Redis 地址的 ERROR 会回来。 */
     @Test
     void theClassNameIsTheLoggerSwitchedOffInNacos() {
-        assertThat(FailClosedRedisRateLimiter.class.getName()).isEqualTo(LOGGER_SWITCHED_OFF_IN_NACOS);
+        assertThat(FailClosedRedisRateLimiter.class.getName()).as("本类改名或换包：" + SYNC_THE_TEMPLATE)
+                .isEqualTo(LOGGER_SWITCHED_OFF_IN_NACOS);
     }
 
     /**
@@ -148,7 +180,8 @@ class FailClosedRedisRateLimiterTest {
                     .filter(event -> event.getLevel() == Level.ERROR && here.equals(event.getThreadName())).toList();
         }
         assertThat(errors).as("官方限流器出错时记的 ERROR").isNotEmpty()
-                .allSatisfy(event -> assertThat(event.getLoggerName()).isEqualTo(LOGGER_SWITCHED_OFF_IN_NACOS));
+                .allSatisfy(event -> assertThat(event.getLoggerName()).as("官方限流器换了日志器名：" + SYNC_THE_TEMPLATE)
+                        .isEqualTo(LOGGER_SWITCHED_OFF_IN_NACOS));
     }
 
     /** 让 Redis 按 {@code failure} 出错：限流器返回的 Mono 以 {@link RateLimiterUnavailableException} 结束，不同步抛出，也不放行。 */
