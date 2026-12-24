@@ -41,6 +41,17 @@ class NacosDevConfigDataOrderTest {
                 "RESOLVER_PASSWORD_PRESENT=true", "PRIVATE_DEV_FILE_PRESENT=true");
     }
 
+    /** 文档里首选、本机实际在用的是 YAML 形式的私有文件：地址已经没有默认值，读不到它服务就起不来，单独钉住。 */
+    @Test
+    void devPrivateYamlFileIsVisibleBeforeNacosResolverBindsConnectionProperties() throws Exception {
+        ProbeResult result = probe("dev", Map.of(), "application-dev.yml",
+                privateProperties("GITHUB_NACOS_DEV_SERVER_ADDR").replaceAll("(?m)^([^=\\n]+)=(.*)$", "$1: \"$2\""));
+
+        assertSuccessfulDev(result, "private-dev.invalid:8848");
+        assertThat(result.output()).contains("RESOLVER_GROUP=PROBE_GROUP", "RESOLVER_USERNAME_PRESENT=true",
+                "RESOLVER_PASSWORD_PRESENT=true", "PRIVATE_DEV_FILE_PRESENT=true");
+    }
+
     @Test
     void sharedAddressVariableRemainsAnExplicitFallback() throws Exception {
         ProbeResult result = probe("dev", Map.of(), privateProperties("GITHUB_NACOS_SERVER_ADDR"));
@@ -111,9 +122,14 @@ class NacosDevConfigDataOrderTest {
                 "RESOLVER_NAMESPACE=github-dev", "CONFIGURATION_READY=true");
     }
 
-    /** 每次使用独立 cwd 和真实进程环境，避免依赖或修改测试机的私有连接配置。 */
     private ProbeResult probe(String appEnv, Map<String, String> environmentOverrides, String properties)
             throws Exception {
+        return probe(appEnv, environmentOverrides, "application-dev.properties", properties);
+    }
+
+    /** 每次使用独立 cwd 和真实进程环境，避免依赖或修改测试机的私有连接配置。 */
+    private ProbeResult probe(String appEnv, Map<String, String> environmentOverrides, String privateFileName,
+                              String privateFileContent) throws Exception {
         Path scenario = Files.createTempDirectory(temporaryDirectory, "scenario-");
         Path classpath = Files.createDirectories(scenario.resolve("classpath"));
         Path workingDirectory = Files.createDirectories(scenario.resolve("working"));
@@ -122,7 +138,7 @@ class NacosDevConfigDataOrderTest {
             copyApplicationConfiguration(classpath, "application-" + profile + ".yml");
         }
         Path configDirectory = Files.createDirectories(workingDirectory.resolve("config"));
-        Files.writeString(configDirectory.resolve("application-dev.properties"), properties);
+        Files.writeString(configDirectory.resolve(privateFileName), privateFileContent);
         Path output = scenario.resolve("output.log");
         ProcessBuilder processBuilder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
