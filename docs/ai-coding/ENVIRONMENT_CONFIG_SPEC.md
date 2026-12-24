@@ -28,7 +28,7 @@ config 与 discovery 共用 custom.nacos-ip/custom.namespace。Dubbo、Nacos AI 
 
 | 键 | 在哪 | 没配时 | 模板值 | 改后 |
 |---|---|---|---|---|
-| `fleet.resilience.mode` | `DEFAULT_GROUP/traffic-governance.yaml` | off | observe | 推送后生效 |
+| `fleet.resilience.mode` | `DEFAULT_GROUP/traffic-governance.yaml` | off | enforce（2026-12-23 起；上线时先 observe） | 推送后生效 |
 | `fleet.resilience.breaker.window-type`、`window-size`、`minimum-calls`、`failure-rate`、`open-duration` | 同上 | count、10、5、50、10s | 同左 | 推送后生效 |
 | `fleet.resilience.targets."[目标]".*`（个别目标另设；网关的目标是服务名，如 `rag`） | 同上 | 无 | `{}` | 推送后生效 |
 | `spring.cloud.gateway.server.webflux.httpclient.connect-timeout`（毫秒） | `DEFAULT_GROUP/gateway-spring.yaml` | Netty 30 秒 | 2000 | 重启网关（建 HTTP 客户端时读一次） |
