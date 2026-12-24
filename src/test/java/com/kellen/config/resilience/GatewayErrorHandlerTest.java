@@ -105,6 +105,31 @@ class GatewayErrorHandlerTest {
         assertThat(redisUnavailable("session")).isEqualTo(1.0);
     }
 
+    /**
+     * 限流用的 Redis 不可用时，回 503 的那行日志带上限流器记下的异常类名：官方限流器自己那条出错日志在线上关掉了（带堆栈，
+     * 堆栈里有 Redis 的地址），查原因靠这一行。限流器没记下原因时写“未知”。
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aRefusedLimiterIsLoggedWithItsCauseType(CapturedOutput output) {
+        for (Throwable failure : new Throwable[]{new RateLimiterUnavailableException("RedisCommandTimeoutException"),
+                new IllegalStateException(new RateLimiterUnavailableException("ConnectException")),
+                new RateLimiterUnavailableException()}) {
+            MockServerWebExchange exchange = exchange();
+            exchange.getAttributes().put(GATEWAY_ROUTE_ATTR, route("github-rag"));
+
+            handler.handle(exchange, failure).block(Duration.ofSeconds(5));
+
+            new Reply(exchange).is(HttpStatus.SERVICE_UNAVAILABLE, "C0230", UNAVAILABLE, "5");
+        }
+
+        assertThat(output.getAll().lines().filter(line -> line.contains("限流用的 Redis 不可用")).map(line -> line.substring(line.indexOf("限流用的")))
+                .toList()).containsExactly("限流用的 Redis 不可用，回 503：路由 github-rag，RedisCommandTimeoutException",
+                "限流用的 Redis 不可用，回 503：路由 github-rag，ConnectException",
+                "限流用的 Redis 不可用，回 503：路由 github-rag，未知");
+        assertThat(redisUnavailable("rate_limiter")).isEqualTo(3.0);
+    }
+
     @Test
     void redisFailuresAnswer503AndAreCountedBySource() {
         handle(new RateLimiterUnavailableException()).is(HttpStatus.SERVICE_UNAVAILABLE, "C0230", UNAVAILABLE, "5");

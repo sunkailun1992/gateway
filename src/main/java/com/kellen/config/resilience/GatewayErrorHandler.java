@@ -143,12 +143,13 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
             log.warn("没有可用实例：路由 {}", routeId(exchange));
             return write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0001", UNAVAILABLE, RETRY_SOON);
         }
-        if (anyInChain(failure, RateLimiterUnavailableException.class::isInstance)) {
+        if (firstInChain(failure, RateLimiterUnavailableException.class::isInstance) instanceof RateLimiterUnavailableException refused) {
             rateLimiterRedis.increment();
-            log.warn("限流用的 Redis 不可用，回 503：路由 {}", routeId(exchange));
+            // 原因是限流器记下的最里层异常的类名：它把 Redis 的异常接住了，这里的原因链上已经没有。
+            log.warn("限流用的 Redis 不可用，回 503：路由 {}，{}", routeId(exchange), refused.causeType());
             return write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "C0230", UNAVAILABLE, RETRY_SOON);
         }
-        if (anyInChain(failure, t -> t instanceof DataAccessException || t instanceof RedisException)) {
+        if (firstInChain(failure, t -> t instanceof DataAccessException || t instanceof RedisException) != null) {
             // 网关只有会话存在 Redis（限流器的 Redis 出错由它自己接住，见上一条），其余 Redis 异常都来自读写会话。
             sessionRedis.increment();
             log.warn("会话用的 Redis 不可用，回 503：路由 {}，{}", routeId(exchange), rootType(failure));
@@ -214,8 +215,8 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
         return selected == null || !selected.hasServer() ? "无" : selected.getServer().getServiceId();
     }
 
-    /** 最里层原因的类名，不带消息（见类注释），只记一行，不打堆栈。 */
-    private static String rootType(Throwable failure) {
+    /** 最里层原因的类名，不带消息（见类注释），只记一行，不打堆栈。限流器记原因时也用它。 */
+    static String rootType(Throwable failure) {
         Throwable root = failure;
         for (int depth = 0; root.getCause() != null && root.getCause() != root && depth < MAX_DEPTH; depth++) {
             root = root.getCause();
@@ -223,14 +224,15 @@ public class GatewayErrorHandler implements WebExceptionHandler, Ordered {
         return root.getClass().getSimpleName();
     }
 
-    private static boolean anyInChain(Throwable failure, Predicate<Throwable> rule) {
+    /** 原因链上第一个符合 {@code rule} 的异常；没有时是 {@code null}。 */
+    private static Throwable firstInChain(Throwable failure, Predicate<Throwable> rule) {
         Throwable current = failure;
         for (int depth = 0; current != null && depth < MAX_DEPTH; depth++) {
             if (rule.test(current)) {
-                return true;
+                return current;
             }
             current = current.getCause() == current ? null : current.getCause();
         }
-        return false;
+        return null;
     }
 }

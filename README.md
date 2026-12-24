@@ -122,6 +122,15 @@ http://网关地址/report/v3/api-docs
 
 去掉 dev、test、prod 三套配置里 Nacos 地址的默认值（原为开发环境 Nacos 的私网地址，公开仓库不该带）：`custom.nacos-ip` 先读 `GITHUB_NACOS_DEV_SERVER_ADDR`、再读 `GITHUB_NACOS_SERVER_ADDR`，两者都缺时启动即失败（Nacos 配置解析报 `illegal URI: http://${GITHUB_NACOS_SERVER_ADDR}/…`），不再静默连到写在仓库里的地址；值由私有引导文件 `config/application-dev.*`、托管启动的 application.properties 或同名环境变量提供。`NacosDevConfigDataOrderTest` 原来核对三套 profile 共用同一个默认地址，现改为核对两个地址变量都没给时三套 profile 都解析失败、Nacos 连接属性拿不到任何写死的 host:port。生产代码与接口不变。回滚：退回 `1.5.0`（熔断限流那一版，仍带默认地址）。
 
+## 限流的 Redis 出错时日志带异常类名（1.5.2 起）
+
+限流用的 Redis 不可用、回 503 时的那行 WARN，末尾加上最里层异常的类名：`限流用的 Redis 不可用，回 503：路由 <路由>，<异常类名>`。只有类名，不带异常消息和地址；限流器没记下原因时写“未知”。官方限流器自己那条出错日志带堆栈，堆栈里有 Redis 的地址，线上已在 Nacos `logging.yml` 里按日志器名 `com.kellen.config.resilience.FailClosedRedisRateLimiter` 关掉，查原因靠这一行。
+
+- 做法：`FailClosedRedisRateLimiter` 把交给官方限流器的 Redis 客户端包一层，执行脚本出错时记下异常，每次调用各记各的。响应、状态码、计数与告警不变。
+- 这个类改名或换包，要同步改 utils 模板 `ops/github-dev/nacos/DEFAULT_GROUP/logging.yml` 里设成 `OFF` 的那一行并重新发布 Nacos。`FailClosedRedisRateLimiterTest` 有两条用例钉着这个名字；升级网关后官方限流器要是换了日志器，也是这里先红。
+- 测试：单元测试之外，`GatewayRedisIT` 在真实的卡住与断开下核对每个被拒的请求都有这一行、末尾是异常类名。取址顺序测试另补一例 YAML 形式的私有引导文件（`config/application-dev.yml`，本机实际在用的形式）。
+- 没有配置与数据库变更。回滚：退回 `1.5.1`。
+
 ## Nacos 配置
 
 核心路由配置只保存在 Nacos 远程配置中心：

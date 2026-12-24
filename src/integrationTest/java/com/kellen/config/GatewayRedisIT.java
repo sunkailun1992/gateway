@@ -1,5 +1,8 @@
 package com.kellen.config;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.jayway.jsonpath.JsonPath;
 import com.kellen.config.security.FakeKeycloak;
 import com.kellen.test.containers.SharedRedis;
@@ -11,6 +14,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -95,6 +99,9 @@ class GatewayRedisIT {
     private static final String SESSION_COOKIE = "__Host-SESSION";
 
     private static final String REDIS_UNAVAILABLE = "fleet.gateway.redis.unavailable";
+
+    /** 回 503 的那行 WARN 记在统一出错处理的日志器下（{@code GatewayErrorHandler} 不在本包，按名字取）。 */
+    private static final String ERROR_HANDLER_LOGGER = "com.kellen.config.resilience.GatewayErrorHandler";
 
     private static final FakeKeycloak KEYCLOAK = FakeKeycloak.get();
 
@@ -209,24 +216,45 @@ class GatewayRedisIT {
         awaitPasses(bearer, "断开去掉后");
     }
 
-    /** 故障下连发几个请求：每个都在时限内回 503，上游一个请求都没收到，限流来源的计数加上同样的数。 */
+    /**
+     * 故障下连发几个请求：每个都在时限内回 503，上游一个请求都没收到，限流来源的计数加上同样的数；每个被拒的请求记一行 WARN，
+     * 末尾是最里层异常的类名（官方限流器自己那条带堆栈的出错日志在线上关掉了，查原因靠这一行）。
+     */
     private void refusedWhile(String fault, Fault apply) throws IOException {
         String bearer = bearer();
         double before = unavailable("rate_limiter");
+        Logger handlerLog = (Logger) LoggerFactory.getLogger(ERROR_HANDLER_LOGGER);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
         apply.run();
 
-        for (int index = 1; index <= FAULTED_REQUESTS; index++) {
-            long started = System.nanoTime();
-            ResponseEntity<String> answer = get(bearer);
-            Duration took = since(started);
+        handlerLog.addAppender(logged);
+        try {
+            for (int index = 1; index <= FAULTED_REQUESTS; index++) {
+                long started = System.nanoTime();
+                ResponseEntity<String> answer = get(bearer);
+                Duration took = since(started);
 
-            report(fault + "时第 " + index + " 个请求 " + took.toMillis() + " 毫秒回 " + answer.getStatusCode().value());
-            isRefused(answer);
-            assertThat(took).as("1.5 秒内回 503").isLessThan(REFUSAL_BOUND);
+                report(fault + "时第 " + index + " 个请求 " + took.toMillis() + " 毫秒回 " + answer.getStatusCode().value());
+                isRefused(answer);
+                assertThat(took).as("1.5 秒内回 503").isLessThan(REFUSAL_BOUND);
+            }
+        } finally {
+            handlerLog.detachAppender(logged);
         }
 
         assertThat(backend.receivedPaths()).as("上游一个请求都没收到").isEmpty();
         assertThat(unavailable("rate_limiter") - before).isEqualTo(FAULTED_REQUESTS);
+        List<String> refusals;
+        synchronized (logged) {
+            refusals = logged.list.stream().map(ILoggingEvent::getFormattedMessage)
+                    .filter(line -> line.startsWith("限流用的 Redis 不可用，回 503：")).toList();
+        }
+        report(fault + "时回 503 的日志 " + refusals.size() + " 行，末尾记的是 "
+                + refusals.stream().map(line -> line.substring(line.lastIndexOf('，') + 1)).distinct().toList());
+        assertThat(refusals).as(fault + "时每个被拒的请求一行 WARN，带最里层异常的类名")
+                .hasSize(FAULTED_REQUESTS)
+                .allSatisfy(line -> assertThat(line).matches("限流用的 Redis 不可用，回 503：路由 \\S+，(?!未知$)[A-Za-z0-9_$]+"));
     }
 
     /** 加上故障后带会话 Cookie 发一个请求：时限内回 503，会话来源的计数加 1、限流来源不变，上游收不到。 */

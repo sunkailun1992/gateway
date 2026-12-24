@@ -99,6 +99,7 @@
 
 - `userKeyResolver`：会话与 Bearer 都取令牌主体（`sub`），键为 `user:<主体>`，同一个人用浏览器或用令牌算同一个用户；没有登录信息时按来源 IP（`ip:<地址>`），不信任代理头。
 - 官方限流器在 Redis 出错时会放行，并把剩余额度写成 −1；`FailClosedRedisRateLimiter` 认出它，改成回 503。
+- 官方限流器这时自己记一条带堆栈的 ERROR，堆栈里有 Redis 的地址。它的日志器按运行时的类取名，也就是 `com.kellen.config.resilience.FailClosedRedisRateLimiter`，线上在 Nacos `logging.yml` 里按这个名字设成 `OFF`。这个类改名或换包，要同步改 utils 模板 `ops/github-dev/nacos/DEFAULT_GROUP/logging.yml` 并重新发布；`FailClosedRedisRateLimiterTest` 有两条用例钉着名字。出错原因由回 503 的那行 WARN 带出（1.5.2 起，见「日志规范」）。
 - 触发限流写一行 `[SECURITY]` 警告：路由、限流键的摘要（SHA-256 前 12 位，同一个人的多次限流能对上，又看不出是谁）、方法、路径、来源地址与请求号，不记令牌主体与令牌。
 
 ### 出错时回什么
@@ -125,6 +126,7 @@
 - 不接入 SLS、Loghub 或阿里云日志 appender。
 - 不在日志配置中写入 accessKey、secretKey 等凭证。
 - 转发、读会话、取 Keycloak 元数据与公钥、续期令牌失败时，日志只记最里层异常的类名，不记异常消息（1.5.0 起）：连接超时、域名解析失败等异常的消息里带着上游、Redis 或 Keycloak 的地址，安全规范不许日志里有内部服务地址。转发失败另记路由与选中实例的服务名，不记实例地址。
+- 限流用的 Redis 不可用时同样只记类名（1.5.2 起）：`限流用的 Redis 不可用，回 503：路由 <路由>，<最里层异常的类名>`。官方限流器把 Redis 的异常接住了，到统一出错处理时原因链上已经没有，所以由 `FailClosedRedisRateLimiter` 在执行脚本出错时记下、随异常带过来；没记下时写“未知”。
 
 ## 路径与本机环境规范
 
