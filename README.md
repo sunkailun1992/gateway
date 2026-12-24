@@ -134,6 +134,7 @@ http://网关地址/report/v3/api-docs
 ## 环境由部署时给、管理端口的匿名探针（1.6.0 起）
 
 - 三个 profile 的 Nacos 地址只读 `GITHUB_NACOS_SERVER_ADDR`，命名空间（也就是环境名）只读 `GITHUB_NACOS_NAMESPACE`，都不带默认值，仓库里不再写环境名；`GITHUB_NACOS_DEV_SERVER_ADDR`、`GITHUB_NACOS_DEV_NAMESPACE` 不再读，升级前先把私有引导文件或进程环境里的键名改过来、补上命名空间。同一份制品靠这组变量部署到任意环境：开发机用私有引导文件，服务器与容器用进程环境变量，Kubernetes 用 values 与 Secret。`Nacos 地址不带默认值` 一节里“先读 `GITHUB_NACOS_DEV_SERVER_ADDR`”的读取顺序到此为止。
+- `com:fleet-observability` 升到 `0.1.6`（utils 2.5.1 那一版的修正：安全头在请求开头写、观测过滤器异步开始后不在接口线程读响应头；其余服务经 utils 早已用上），与 CI 里检出的 utils 提交逐个模块对齐。
 - `com:fleet-identity` 升到 `1.3.0`：可以用 Kubernetes 服务账号令牌向 OpenBao 取证（`fleet.security.identity.openbao.bootstrap=kubernetes`），信任包可以放在私有目录之外。
 - 管理端口（17100）按策略文件的 `fleet.security.http.anonymous-probes` 放行没有证书的 `GET /actuator/health/liveness` 与 `/readiness`，记一条 `anonymous_probe`；缺省关，给 Kubernetes 的探针用。出示了证书的调用方照旧按管理路由核对，Prometheus 等其余路径不变。
 - `environment` 指标标签缺省取环境名（`custom.namespace`），不再写死开发环境的名字，`observability.environment` 照旧可以覆盖。
