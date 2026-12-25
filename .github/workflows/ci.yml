@@ -114,10 +114,10 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sunkailun1992/utils/.github/workflows/service-image.yml@ecd3faaf5d8063cc2a662dba0a43150d246ca3ee
+    uses: sunkailun1992/utils/.github/workflows/service-image.yml@1bffbf60d872e583e451323f7fcc0b4d7a9a424c
     with:
       service: gateway
       # utils-ref 与上面 @ 后面的是同一个提交；rpc-api-ref 与 build-test-security 检出的相同。
-      utils-ref: ecd3faaf5d8063cc2a662dba0a43150d246ca3ee
+      utils-ref: 1bffbf60d872e583e451323f7fcc0b4d7a9a424c
       rpc-api-ref: 8021adbcae7cf1c8c1bd157bf57d482c6fa439ac # com:rpc-api 1.0.9
       push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
