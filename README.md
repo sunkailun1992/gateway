@@ -140,6 +140,10 @@ http://网关地址/report/v3/api-docs
 - `environment` 指标标签缺省取环境名（`custom.namespace`），不再写死开发环境的名字，`observability.environment` 照旧可以覆盖。
 - 回滚：退回 `1.5.2`（fleet-identity `1.2.0`）并把键名改回去（utils 的配置校验脚本只认新键名，各仓库与 utils 一起退）；策略文件里多出来的 `anonymous-probes` 旧版忽略。
 
+## Nacos 连接信息写回引导配置（1.6.1 起）
+
+Nacos 连接信息写回引导配置（维护者 2026-12-25 定）：dev、test、prod 三个 profile 的 `custom.nacos-ip`、`custom.namespace`、`custom.nacos-username`、`custom.nacos-password` 改成 `${变量:缺省值}`，拉下代码、选好 profile 就能连上，不再靠开发机上的私有文件。每个 profile 只连自己的环境：dev 连 `github-dev`、test 连 `github-test`、prod 连 `github-prod`，账号是该环境的应用账号 `<环境名>-app`；dev 与 test 带口令缺省值，生产环境还没有建、prod 的口令仍由部署给。同名变量 `GITHUB_NACOS_SERVER_ADDR`、`GITHUB_NACOS_NAMESPACE`、`GITHUB_NACOS_USERNAME`、`GITHUB_NACOS_PASSWORD` 照旧可以覆盖（OS 环境变量优先于私有引导文件，私有引导文件优先于缺省值），服务器、容器与 Kubernetes 的部署方式不变。本仓库公开，写进来的地址与口令随之公开，靠的是这台 Nacos 只在内网可达；换地址或口令时 9 个服务一起改，utils 的配置校验会点名漏改的服务。`NacosDevConfigDataOrderTest` 改为核对：什么都没给时三个 profile 各自连到自己环境的缺省值，给了变量或私有文件时照旧以它们为准。生产代码与接口不变，不需要改私有文件，也不需要为这一版重启。回滚：退回 `1.6.0`（utils 的配置校验脚本只认新写法，各仓库与 utils 一起退），没有数据库变更。
+
 ## Nacos 配置
 
 核心路由配置只保存在 Nacos 远程配置中心：
@@ -181,7 +185,7 @@ curl -sS "http://<NACOS_ADDR>/nacos/v3/client/cs/config?dataId=gateway-spring.ya
 
 启动本地网关：
 
-在 gateway 仓库根目录启动。默认 profile 为 `dev`，Spring Boot 自动读取本机私有引导文件 `config/application-dev.yml`（也可用 `.yaml`，旧的 `.properties` 仍兼容）的五个 `GITHUB_NACOS_*` 连接键；该文件权限为 `0600`，已忽略，不提交真实地址或密码。无需修改 `application.yml` 或预先 export，OS 环境变量仍优先。IDE working directory 也设为本仓库根目录。按当前开发环境约定，三个 profile 均连接个人 `github-dev`；`test`/`prod` 不读取 dev 私有文件，仍使用相同的 Nacos dev 连接变量；地址不带默认值，两个地址变量都没提供时启动失败，不会连到 localhost 或任何写在仓库里的地址。变量设成空串不算没提供：不报错、也不再读下一个变量，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
+在 gateway 仓库根目录启动。默认 profile 为 `dev`，Nacos 的地址、命名空间、账号、口令取 `application-dev.yml` 里的缺省值，不需要私有文件。要换成别的值时用同名的 `GITHUB_NACOS_*` 变量覆盖：OS 环境变量优先，其次是本机私有引导文件 `config/application-dev.yml`（也可用 `.yaml`，旧的 `.properties` 仍兼容；权限 `0600`，已忽略）。无需修改 `application.yml` 或预先 export。IDE working directory 也设为本仓库根目录。三个 profile 各连各的环境：`dev` 连 `github-dev`，`test` 连 `github-test`，`prod` 连 `github-prod`（生产环境还没有建，口令不带缺省值，不给时启动失败）；`test`/`prod` 不读取 dev 私有文件。变量设成空串不算没提供：不报错、也不用缺省值，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
 
 ```bash
 ./gradlew bootRun

@@ -14,6 +14,7 @@ import org.springframework.core.env.StandardEnvironment;
 
 import java.io.File;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -21,12 +22,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 用真实 Boot 默认搜索路径、操作系统环境和 Nacos 配置绑定验证“连哪个环境只看部署时给的变量”：dev 私有文件与进程环境变量的先后、
- * 三个 profile 写法相同、缺了不落到任何默认环境。子进程只读取临时目录中的假配置；probe 协议不创建 Nacos 客户端或访问网络。
+ * 用真实 Boot 默认搜索路径、操作系统环境和 Nacos 配置绑定验证引导配置的连接合同（维护者 2026-12-25 定）：什么都不给时，
+ * 每个 profile 连到写在自己那份配置里的环境；进程环境变量压过 dev 私有文件，dev 私有文件压过缺省值；test、prod 不读 dev 私有文件。
+ * 子进程读的是本仓真实的引导配置，远程 import 换成不联网的 probe；probe 协议不创建 Nacos 客户端或访问网络。
  */
 class NacosDevConfigDataOrderTest {
 
@@ -48,7 +52,7 @@ class NacosDevConfigDataOrderTest {
                 "RESOLVER_PASSWORD_PRESENT=true", "PRIVATE_DEV_FILE_PRESENT=true");
     }
 
-    /** 文档里首选、本机实际在用的是 YAML 形式的私有文件：地址已经没有默认值，读不到它服务就起不来，单独钉住。 */
+    /** 文档里首选、本机实际在用的是 YAML 形式的私有文件：它的值要压过引导配置里的缺省值，单独钉住。 */
     @Test
     void devPrivateYamlFileIsVisibleBeforeNacosResolverBindsConnectionProperties() throws Exception {
         ProbeResult result = probe("dev", Map.of(), "application-dev.yml",
@@ -85,8 +89,9 @@ class NacosDevConfigDataOrderTest {
         assertThat(result.output()).contains("ACTIVE_PROFILES=dev,extra");
     }
 
+    /** test、prod 不读 dev 私有文件；部署给的进程环境变量压过写在配置里的缺省值。 */
     @Test
-    void otherProfilesTakeTheConnectionFromTheProcessEnvironmentOnly() throws Exception {
+    void otherProfilesTakeOverridesFromTheProcessEnvironmentAndNeverReadTheDevPrivateFile() throws Exception {
         for (String profile : List.of("test", "prod")) {
             ProbeResult result = probe(profile, PROCESS_ENVIRONMENT, privateProperties());
 
@@ -106,26 +111,49 @@ class NacosDevConfigDataOrderTest {
         assertThat(result.output()).contains("ACTIVE_PROFILES=test", "PRIVATE_DEV_FILE_PRESENT=false");
     }
 
+    /** 拉下代码、什么都不给就能连：每个 profile 连到写在自己那份引导配置里的环境，账号是该环境的应用账号。 */
     @Test
-    void everyProfileFailsInsteadOfFallingBackToABuiltInAddress() throws Exception {
+    void everyProfileDefaultsToItsOwnEnvironmentWhenNothingIsGiven() throws Exception {
         for (String profile : List.of("dev", "test", "prod")) {
-            ProbeResult result = probe(profile, Map.of("GITHUB_NACOS_NAMESPACE", "probe-process"), otherConnectionProperties());
+            ProbeResult result = probeWithoutPrivateFile(profile, Map.of());
 
-            assertUnresolved(result, "RESOLVER_ADDRESS=", "GITHUB_NACOS_SERVER_ADDR");
-            assertThat(result.output()).doesNotContain("FINAL_ADDRESS=");
+            assertConnected(result, bootstrapDefault(profile, "GITHUB_NACOS_SERVER_ADDR"), "github-" + profile);
+            assertEveryLine(result, "RESOLVER_NAMESPACE=", "github-" + profile);
+            assertEveryLine(result, "RESOLVER_USERNAME=", "github-" + profile + "-app");
+            assertThat(result.output()).contains("RESOLVER_GROUP=DEFAULT_GROUP", "PRIVATE_DEV_FILE_PRESENT=false");
         }
     }
 
-    /** 命名空间就是环境名：没给时 Nacos 客户端只能拿到没解析的占位符，不能拿到写在仓库里的某个环境。 */
+    /** 口令：dev、test 带缺省值；生产环境还没有建，prod 不带，没给时 Nacos 客户端只拿到没解析的占位符、登录不上。 */
     @Test
-    void everyProfileFailsInsteadOfFallingBackToABuiltInEnvironment() throws Exception {
-        for (String profile : List.of("dev", "test", "prod")) {
-            ProbeResult result = probe(profile, Map.of("GITHUB_NACOS_SERVER_ADDR", "process.invalid:8848"),
-                    otherConnectionProperties());
-
-            assertUnresolved(result, "RESOLVER_NAMESPACE=", "GITHUB_NACOS_NAMESPACE");
-            assertThat(result.output()).doesNotContain("FINAL_NAMESPACE=");
+    void onlyTheProductionProfileLeavesThePasswordToTheDeployment() throws Exception {
+        for (String profile : List.of("dev", "test")) {
+            assertEveryLine(probeWithoutPrivateFile(profile, Map.of()), "RESOLVER_PASSWORD_RESOLVED=", "true");
         }
+        assertEveryLine(probeWithoutPrivateFile("prod", Map.of()), "RESOLVER_PASSWORD_RESOLVED=", "false");
+        assertEveryLine(probeWithoutPrivateFile("prod", Map.of("GITHUB_NACOS_PASSWORD", "probe-password")),
+                "RESOLVER_PASSWORD_RESOLVED=", "true");
+    }
+
+    /** 只给一部分：给了的用给的，没给的仍是本 profile 自己的缺省值，不会落到别的环境。 */
+    @Test
+    void aPartialOverrideKeepsTheRestOfTheProfileDefaults() throws Exception {
+        for (String profile : List.of("dev", "test", "prod")) {
+            assertConnected(probeWithoutPrivateFile(profile, Map.of("GITHUB_NACOS_SERVER_ADDR", "process.invalid:8848")),
+                    "process.invalid:8848", "github-" + profile);
+            assertConnected(probeWithoutPrivateFile(profile, Map.of("GITHUB_NACOS_NAMESPACE", "probe-process")),
+                    bootstrapDefault(profile, "GITHUB_NACOS_SERVER_ADDR"), "probe-process");
+        }
+    }
+
+    /** 空串不算没给：不报错，也不回到缺省值，所以私有文件与部署环境里不能留空的键。 */
+    @Test
+    void anEmptyVariableIsUsedAsGivenInsteadOfTheDefault() throws Exception {
+        ProbeResult result = probeWithoutPrivateFile("test", Map.of("GITHUB_NACOS_SERVER_ADDR", ""));
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertEveryLine(result, "FINAL_ADDRESS=", "");
+        assertThat(result.output()).doesNotContain(bootstrapDefault("test", "GITHUB_NACOS_SERVER_ADDR"));
     }
 
     private void assertConnected(ProbeResult result, String address, String namespace) {
@@ -134,14 +162,26 @@ class NacosDevConfigDataOrderTest {
                 "RESOLVER_NAMESPACE=" + namespace, "FINAL_NAMESPACE=" + namespace, "CONFIGURATION_READY=true");
     }
 
-    private void assertUnresolved(ProbeResult result, String resolverLine, String variable) {
-        assertThat(result.exitCode()).as(result.output()).isNotZero();
-        assertThat(result.output()).contains("Could not resolve placeholder '" + variable + "'")
-                .doesNotContain("CONFIGURATION_READY=true");
-        assertThat(result.output().lines().filter(line -> line.startsWith(resolverLine)))
-                .as("部署方没给 " + variable + " 时，Nacos 连接属性只能拿到未解析的占位符，不能拿到写在仓库里的值")
+    /** 以 prefix 开头的行至少有一行，并且每一行都正好是期望值：解析器被访问几次都不能出现别的值。 */
+    private void assertEveryLine(ProbeResult result, String prefix, String expected) {
+        assertThat(result.output().lines().filter(line -> line.startsWith(prefix)))
+                .as(result.output())
                 .isNotEmpty()
-                .allMatch((resolverLine + "${" + variable + "}")::equals);
+                .allMatch((prefix + expected)::equals);
+    }
+
+    /** 引导配置里某个连接变量的缺省值：从本仓真实的 profile 文件读出来比，测试里不抄地址。 */
+    private String bootstrapDefault(String profile, String variable) throws Exception {
+        String filename = "application-" + profile + ".yml";
+        try (var input = getClass().getResourceAsStream("/" + filename)) {
+            if (input == null) {
+                throw new IllegalStateException("Missing application configuration: " + filename);
+            }
+            Matcher matcher = Pattern.compile("\\$\\{" + variable + ":([^}]+)}")
+                    .matcher(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+            assertThat(matcher.find()).as("%s 要给 %s 带缺省值", filename, variable).isTrue();
+            return matcher.group(1);
+        }
     }
 
     private ProbeResult probe(String appEnv, Map<String, String> environmentOverrides, String properties)
@@ -149,7 +189,13 @@ class NacosDevConfigDataOrderTest {
         return probe(appEnv, environmentOverrides, "application-dev.properties", properties);
     }
 
-    /** 每次使用独立 cwd 和真实进程环境，避免依赖或修改测试机的私有连接配置。 */
+    /** 开发机以外的样子：工作目录里没有任何私有文件。 */
+    private ProbeResult probeWithoutPrivateFile(String appEnv, Map<String, String> environmentOverrides)
+            throws Exception {
+        return probe(appEnv, environmentOverrides, null, null);
+    }
+
+    /** 每次使用独立 cwd 和真实进程环境，避免依赖或修改测试机的私有连接配置。privateFileName 为 null 时不放私有文件。 */
     private ProbeResult probe(String appEnv, Map<String, String> environmentOverrides, String privateFileName,
                               String privateFileContent) throws Exception {
         Path scenario = Files.createTempDirectory(temporaryDirectory, "scenario-");
@@ -159,8 +205,10 @@ class NacosDevConfigDataOrderTest {
         for (String profile : List.of("dev", "test", "prod")) {
             copyApplicationConfiguration(classpath, "application-" + profile + ".yml");
         }
-        Path configDirectory = Files.createDirectories(workingDirectory.resolve("config"));
-        Files.writeString(configDirectory.resolve(privateFileName), privateFileContent);
+        if (privateFileName != null) {
+            Path configDirectory = Files.createDirectories(workingDirectory.resolve("config"));
+            Files.writeString(configDirectory.resolve(privateFileName), privateFileContent);
+        }
         Path output = scenario.resolve("output.log");
         ProcessBuilder processBuilder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
@@ -187,7 +235,7 @@ class NacosDevConfigDataOrderTest {
             if (input == null) {
                 throw new IllegalStateException("Missing application configuration: " + filename);
             }
-            String configuration = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String configuration = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             configuration = configuration.replaceAll("(?<![\\w.-])(?:optional:)?nacos:(?=\\S)",
                     "optional:probe:");
             Files.writeString(directory.resolve(filename), configuration);
@@ -248,7 +296,7 @@ class NacosDevConfigDataOrderTest {
         }
     }
 
-    /** 复用真实 Nacos 连接属性绑定；空远程资源列表保证本测试不访问外部服务。 */
+    /** 复用真实 Nacos 连接属性绑定；空远程资源列表保证本测试不访问外部服务。口令只报有没有、解析出来没有，不打印值。 */
     public static class ProbeResolver extends NacosConfigDataLocationResolver {
         private static boolean visited;
 
@@ -269,8 +317,10 @@ class NacosDevConfigDataOrderTest {
             System.out.println("RESOLVER_ADDRESS=" + properties.getServerAddr());
             System.out.println("RESOLVER_NAMESPACE=" + properties.getNamespace());
             System.out.println("RESOLVER_GROUP=" + properties.getGroup());
+            System.out.println("RESOLVER_USERNAME=" + properties.getUsername());
             System.out.println("RESOLVER_USERNAME_PRESENT=" + !properties.getUsername().isEmpty());
             System.out.println("RESOLVER_PASSWORD_PRESENT=" + !properties.getPassword().isEmpty());
+            System.out.println("RESOLVER_PASSWORD_RESOLVED=" + !properties.getPassword().contains("${"));
             return List.of();
         }
     }
