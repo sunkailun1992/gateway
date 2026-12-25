@@ -140,6 +140,10 @@ http://网关地址/report/v3/api-docs
 - `environment` 指标标签缺省取环境名（`custom.namespace`），不再写死开发环境的名字，`observability.environment` 照旧可以覆盖。
 - 回滚：退回 `1.5.2`（fleet-identity `1.2.0`）并把键名改回去（utils 的配置校验脚本只认新键名，各仓库与 utils 一起退）；策略文件里多出来的 `anonymous-probes` 旧版忽略。
 
+## JRE 镜像里的随机源（1.6.2 起）
+
+跟 `com:fleet-identity:1.3.1`：1.3.0 取证书续期抖动用的随机算法在 `jdk.random` 模块里，只带 JRE 的镜像没有这个模块，服务在容器里一启动就失败；1.3.1 改用 `java.util.Random`。开发机跑完整 JDK，行为不变。镜像由 utils 的可复用流水线构建，见“服务镜像”一节。生产代码与接口不变，不需要改私有文件，也不需要为这一版重启。回滚：退回 `1.6.1`（它做成的 JRE 镜像起不来），没有数据库变更。
+
 ## Nacos 连接信息写回引导配置（1.6.1 起）
 
 Nacos 连接信息写回引导配置（维护者 2026-12-25 定）：dev、test、prod 三个 profile 的 `custom.nacos-ip`、`custom.namespace`、`custom.nacos-username`、`custom.nacos-password` 改成 `${变量:缺省值}`，拉下代码、选好 profile 就能连上，不再靠开发机上的私有文件。每个 profile 只连自己的环境：dev 连 `github-dev`、test 连 `github-test`、prod 连 `github-prod`，账号是该环境的应用账号 `<环境名>-app`；dev 与 test 带口令缺省值，生产环境还没有建、prod 的口令仍由部署给。同名变量 `GITHUB_NACOS_SERVER_ADDR`、`GITHUB_NACOS_NAMESPACE`、`GITHUB_NACOS_USERNAME`、`GITHUB_NACOS_PASSWORD` 照旧可以覆盖（OS 环境变量优先于私有引导文件，私有引导文件优先于缺省值），服务器、容器与 Kubernetes 的部署方式不变。本仓库公开，写进来的地址与口令随之公开，靠的是这台 Nacos 只在内网可达；换地址或口令时 9 个服务一起改，utils 的配置校验会点名漏改的服务。`NacosDevConfigDataOrderTest` 改为核对：什么都没给时三个 profile 各自连到自己环境的缺省值，给了变量或私有文件时照旧以它们为准。生产代码与接口不变，不需要改私有文件，也不需要为这一版重启。回滚：退回 `1.6.0`（utils 的配置校验脚本只认新写法，各仓库与 utils 一起退），没有数据库变更。
