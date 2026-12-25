@@ -104,3 +104,20 @@ jobs:
 
       - name: Secret warning scan
         run: bash scripts/check-secrets.sh
+
+  # 把这次提交构建成镜像并核对。拉取请求与手动触发只做到核对；推送到 main 才发布到 GHCR、签来源证明。
+  service-image:
+    name: Service Image
+    needs: build-test-security
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: sunkailun1992/utils/.github/workflows/service-image.yml@ecd3faaf5d8063cc2a662dba0a43150d246ca3ee
+    with:
+      service: gateway
+      # utils-ref 与上面 @ 后面的是同一个提交；rpc-api-ref 与 build-test-security 检出的相同。
+      utils-ref: ecd3faaf5d8063cc2a662dba0a43150d246ca3ee
+      rpc-api-ref: 8021adbcae7cf1c8c1bd157bf57d482c6fa439ac # com:rpc-api 1.0.9
+      push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
