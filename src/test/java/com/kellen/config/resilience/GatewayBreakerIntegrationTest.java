@@ -1,7 +1,6 @@
 package com.kellen.config.resilience;
 
 import com.kellen.config.security.FakeKeycloak;
-import com.kellen.traffic.CanaryGrant;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import okhttp3.mockwebserver.Dispatcher;
@@ -40,7 +39,6 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -69,7 +67,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "fleet.resilience.targets.stuck.breaker.open-duration=10s",
         "fleet.resilience.targets.longopen.breaker.open-duration=2s",
         "fleet.resilience.targets.cn.breaker.open-duration=10s",
-        "traffic.governance.canary.enabled=true"
+        "traffic.governance.canary.enabled=true", "traffic.governance.canary.tag=gray",
+        "traffic.governance.canary.services=cn", "traffic.governance.canary.users=canary-user"
 })
 @TestPropertySource(properties = "fleet.resilience.mode=enforce")
 @ActiveProfiles("exposure-it")
@@ -164,10 +163,9 @@ class GatewayBreakerIntegrationTest {
         instance(registry, "cut", CUT);
         instance(registry, "cancel", CANCEL);
         instance(registry, "cn", CN);
-        instance(registry, "cn-canary-blue", CN_CANARY);
+        instance(registry, "cn-canary-gray", CN_CANARY);
         instance(registry, "offstuck", OFF);
         registry.add("traffic.governance.canary.signing-key", () -> SIGNING_KEY);
-        registry.add("traffic.governance.canary.routes.cn.blue", () -> "cn-canary-blue");
         Routes routes = new Routes(registry);
         for (String service : List.of("warm", "stuck", "errors", "refused", "cut", "nobody", "cn", "offstuck")) {
             routes.add(service, "Path=/" + service + "/**", null, null);
@@ -332,13 +330,12 @@ class GatewayBreakerIntegrationTest {
 
     @Test
     void canaryAndStableAreSeparate() {
-        String grant = CanaryGrant.issue("cn", "blue", Instant.now().plusSeconds(60), SIGNING_KEY);
+        WebTestClient listed = client(port, "Bearer " + FakeKeycloak.get().bearerTokenFor("kc-canary", "canary-user"));
         for (int i = 0; i < 5; i++) {
-            expectError(client.get().uri("/cn/a").header(CanaryGrant.HEADER, grant).exchange(), 504, "B0100",
-                    "处理超时，请稍后再试", null);
+            expectError(listed.get().uri("/cn/a").exchange(), 504, "B0100", "处理超时，请稍后再试", null);
         }
 
-        expectError(client.get().uri("/cn/a").header(CanaryGrant.HEADER, grant).exchange(), 503, "B0220", UNAVAILABLE, "10");
+        expectError(listed.get().uri("/cn/a").exchange(), 503, "B0220", UNAVAILABLE, "10");
         for (int i = 0; i < 3; i++) {
             client.get().uri("/cn/a").exchange().expectStatus().isOk().expectBody(String.class).isEqualTo("stable");
         }
@@ -422,8 +419,12 @@ class GatewayBreakerIntegrationTest {
     }
 
     private static WebTestClient client(int port) {
+        return client(port, BEARER);
+    }
+
+    private static WebTestClient client(int port, String bearer) {
         return WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, BEARER).responseTimeout(Duration.ofSeconds(15)).build();
+                .defaultHeader(HttpHeaders.AUTHORIZATION, bearer).responseTimeout(Duration.ofSeconds(15)).build();
     }
 
     private static EntityExchangeResult<byte[]> expectError(WebTestClient.ResponseSpec response, int status, String code,

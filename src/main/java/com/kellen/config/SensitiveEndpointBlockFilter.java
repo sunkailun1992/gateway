@@ -69,7 +69,6 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
 
     private final GatewayExposureProperties properties;
 
-    private final boolean prodProfile;
     private final Environment environment;
 
     private final HttpAccessPolicy accessPolicy;
@@ -78,7 +77,6 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
                                         ObjectProvider<HttpAccessPolicy> accessPolicy) {
         this.properties = properties;
         this.environment = environment;
-        this.prodProfile = environment.matchesProfiles("prod");
         this.accessPolicy = accessPolicy.getIfAvailable();
     }
 
@@ -204,11 +202,10 @@ public class SensitiveEndpointBlockFilter implements WebFilter {
     }
 
     /**
-     * 文档开关未配置时按 profile 取默认值；开关可随 Nacos 刷新，所以每次请求重新读取。
+     * 文档只在显式打开时对外，没配置就是关；开关可随 Nacos 刷新，所以每次请求重新读取。
      */
     private boolean apiDocsEnabled() {
-        Boolean configured = properties.getApiDocsEnabled();
-        return configured != null ? configured : !prodProfile;
+        return Boolean.TRUE.equals(properties.getApiDocsEnabled());
     }
 
     /**

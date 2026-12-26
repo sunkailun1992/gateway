@@ -1,1 +1,1 @@
-org.springframework.boot.context.config.ConfigDataLocationResolver=com.kellen.config.NacosDevConfigDataOrderTest$ProbeResolver
+org.springframework.boot.context.config.ConfigDataLocationResolver=com.kellen.config.NacosConnectionConfigDataOrderTest$ProbeResolver

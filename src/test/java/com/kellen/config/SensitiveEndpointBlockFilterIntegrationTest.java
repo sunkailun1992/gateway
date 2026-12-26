@@ -18,11 +18,10 @@ import java.net.URI;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 文档关闭（等同 prod 默认）时，走真实网关链路验证 Actuator 与 OpenAPI 入口不再对外，业务转发不受影响。
+ * 没配置文档开关（服务器上的缺省）时，走真实网关链路验证 Actuator 与 OpenAPI 入口不对外，业务转发不受影响。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"gateway.exposure.api-docs-enabled=false",
-                "spring.config.name=exposure-isolated", "spring.cloud.nacos.config.enabled=false",
+        properties = {"spring.config.name=exposure-isolated", "spring.cloud.nacos.config.enabled=false",
                 "spring.cloud.nacos.config.import-check.enabled=false", "spring.cloud.nacos.discovery.enabled=false",
                 "spring.cloud.service-registry.auto-registration.enabled=false",
                 "management.endpoints.web.exposure.include=*", "management.endpoint.shutdown.access=unrestricted",
@@ -94,7 +93,7 @@ class SensitiveEndpointBlockFilterIntegrationTest {
     @ValueSource(strings = {"/v3/api-docs", "/v3/api-docs/swagger-config", "/v3/api-docs.yaml",
             "/swagger-ui.html", "/swagger-ui/index.html", "/webjars/swagger-ui/index.html",
             "/report/v3/api-docs"})
-    void apiDocsAreNotExposedWhenDisabled(String path) {
+    void apiDocsAreNotExposedByDefault(String path) {
         client.get().uri(path).exchange().expectStatus().isNotFound();
         assertThat(BACKEND.receivedPaths()).isEmpty();
     }

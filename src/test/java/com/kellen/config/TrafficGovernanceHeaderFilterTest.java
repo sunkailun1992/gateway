@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 网关剥掉入站的事务令牌头（服务身份第三期）：事务令牌只由服务向令牌服务申请、在服务之间传递，客户端带进来的一律不转发，
- * 不分大小写、不分路由，也不看流量治理开关与灰度授权；别的头照旧转发。
+ * 网关剥掉入站的事务令牌头（服务身份第三期）与灰度凭据：事务令牌只由服务向令牌服务申请、灰度凭据只由网关与各服务自己签，
+ * 客户端带进来的一律不转发，不分大小写、不分路由，也不看流量治理开关；别的头照旧转发。
  */
 class TrafficGovernanceHeaderFilterTest {
 
@@ -39,9 +39,11 @@ class TrafficGovernanceHeaderFilterTest {
                     }
                     HttpHeaders forwarded = forward(builder.build(), governanceEnabled);
 
-                    for (String name : List.of("Txn-Token", "txn-token", "TXN-TOKEN")) {
+                    for (String name : List.of("Txn-Token", "txn-token", "TXN-TOKEN", CanaryGrant.HEADER)) {
                         assertThat(forwarded.containsHeader(name)).as(scenario + " " + name).isFalse();
                     }
+                    assertThat(forwarded.get("X-Traffic-Lane")).as(scenario + " 缺省泳道只看治理开关")
+                            .isEqualTo(governanceEnabled ? List.of("stable") : null);
                     assertThat(forwarded.get(HttpHeaders.AUTHORIZATION)).as(scenario).containsExactly("Bearer synthetic");
                     assertThat(forwarded.get("X-Tenant-Id")).as(scenario).containsExactly("tenant-fixture");
                     assertThat(forwarded.get("traceparent")).as(scenario)

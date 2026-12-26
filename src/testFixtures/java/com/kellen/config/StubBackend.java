@@ -48,8 +48,8 @@ public final class StubBackend {
                 backend.receivedPaths.add(path);
                 HttpHeaders headers = new HttpHeaders();
                 exchange.getRequestHeaders().forEach(headers::addAll);
-                backend.receivedRequests.add(new ReceivedRequest(exchange.getRequestURI().toString(),
-                        HttpHeaders.readOnlyHttpHeaders(headers)));
+                backend.receivedRequests.add(new ReceivedRequest(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
+                        HttpHeaders.readOnlyHttpHeaders(headers), exchange.getRequestBody().readAllBytes()));
                 String authorization = exchange.getRequestHeaders().getFirst("Authorization");
                 if (authorization != null) backend.receivedAuthorizations.add(authorization);
                 exchange.getResponseHeaders().set("Connection", "close");
@@ -99,7 +99,7 @@ public final class StubBackend {
     }
 
     /**
-     * 收到的请求（目标与请求头）。
+     * 收到的请求。
      *
      * @return 请求，按收到的先后
      */
@@ -110,10 +110,12 @@ public final class StubBackend {
     /**
      * 收到的一个请求。
      *
+     * @param method  请求方法
      * @param target  请求目标（路径加查询串）
      * @param headers 请求头（只读）
+     * @param body    请求体原文
      */
-    public record ReceivedRequest(String target, HttpHeaders headers) {
+    public record ReceivedRequest(String method, String target, HttpHeaders headers, byte[] body) {
     }
 
     /**

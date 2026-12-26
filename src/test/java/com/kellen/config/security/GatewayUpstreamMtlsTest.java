@@ -6,7 +6,6 @@ import com.kellen.security.identity.SecurityStartupModes;
 import com.kellen.security.identity.SpiffeId;
 import com.kellen.security.identity.TestPki;
 import com.kellen.security.identity.WorkloadIdentitySource;
-import com.kellen.traffic.CanaryGrant;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -30,7 +29,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
 
@@ -48,7 +46,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "spring.application.name=gateway", "fleet.security.trust-domain=github-dev",
         "fleet.security.http.mode=permissive", "fleet.security.http.server-tls=false",
         "spring.autoconfigure.exclude=com.kellen.security.identity.FleetWorkloadIdentityAutoConfiguration",
-        "traffic.governance.canary.enabled=true", "spring.cloud.gateway.server.webflux.loadbalancer.use404=true",
+        "traffic.governance.canary.enabled=true", "traffic.governance.canary.tag=gray",
+        "traffic.governance.canary.services=ai", "traffic.governance.canary.users=canary-user",
         "spring.cloud.loadbalancer.cache.enabled=false", "fleet.resilience.mode=enforce"
 })
 @ActiveProfiles("exposure-it")
@@ -86,11 +85,10 @@ class GatewayUpstreamMtlsTest {
         FakeKeycloak.register(registry);
         String discovery = "spring.cloud.discovery.client.simple.instances.";
         registry.add(discovery + "ai[0].uri", AI::uri);
-        registry.add(discovery + "ai-canary-blue[0].uri", AI_CANARY::uri);
+        registry.add(discovery + "ai-canary-gray[0].uri", AI_CANARY::uri);
         registry.add(discovery + "report[0].uri", WRONG::uri);
         registry.add(discovery + "mcp[0].uri", UNTRUSTED::uri);
         registry.add("traffic.governance.canary.signing-key", () -> SIGNING_KEY);
-        registry.add("traffic.governance.canary.routes.ai.blue", () -> "ai-canary-blue");
         route(registry, 0, "ai", "/api/ai/**", "lb://ai");
         route(registry, 1, "report", "/report/**", "lb://report");
         route(registry, 2, "mcp", "/mcp/**", "lb://mcp");
@@ -177,8 +175,8 @@ class GatewayUpstreamMtlsTest {
 
     @Test
     void canaryRouteExpectsTheStableServiceIdentity() {
-        String token = CanaryGrant.issue("ai", "blue", Instant.now().plusSeconds(30), SIGNING_KEY);
-        client.get().uri("/api/ai/x").header(CanaryGrant.HEADER, token).exchange().expectStatus().isOk();
+        client.get().uri("/api/ai/x").headers(headers -> headers.setBearerAuth(FakeKeycloak.get().bearerTokenFor("kc-canary", "canary-user")))
+                .exchange().expectStatus().isOk();
 
         assertThat(AI_CANARY.requestCount()).isEqualTo(1);
         assertThat(AI.requestCount()).isZero();

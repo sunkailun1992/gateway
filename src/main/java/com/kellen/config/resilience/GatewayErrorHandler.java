@@ -49,12 +49,12 @@ import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.G
  *     <tr><td>等响应头超时</td><td>504</td><td>B0100</td><td>不带</td></tr>
  * </table>
  *
- * <p>429 和 503 都带 {@code Cache-Control: no-store}。认不得的异常、已经开始写的响应原样往后交，由 Spring Boot 的缺省出错处理接着处理；
- * 灰度没有实例的 503（{@code CanaryRoutingFilter} 自己回）、身份不符的 502 不经这里改写；开了 {@code spring.cloud.loadbalancer.use404}
- * 时没有实例是 404，也原样往后交。</p>
+ * <p>429 和 503 都带 {@code Cache-Control: no-store}。灰度实例一个都没有时也算没有可用实例，不会落到正常实例。认不得的异常、已经开始写的
+ * 响应原样往后交，由 Spring Boot 的缺省出错处理接着处理；身份不符的 502 不经这里改写；开了
+ * {@code spring.cloud.loadbalancer.use404} 时没有实例是 404，也原样往后交。</p>
  *
  * <p>出错日志只记异常类名，不记异常消息：连接超时、域名解析失败等异常的消息里带着上游或 Redis 的地址，安全规范不许日志里有内部地址。
- * 目标记选中实例的服务名（如 {@code rag}、{@code rag-canary-blue}），不记地址。</p>
+ * 目标记选中实例的服务名（如 {@code rag}、{@code rag-canary-gray}），不记地址。</p>
  *
  * <p>Redis 不可用按来源计数（{@value #REDIS_UNAVAILABLE}，{@code source} 为 {@code rate_limiter} 或 {@code session}），计数器启动时
  * 就以 0 登记，告警 {@code FleetGatewayRedisUnavailable} 才有数可比。</p>

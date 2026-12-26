@@ -1,6 +1,9 @@
 package com.kellen.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.env.MockEnvironment;
@@ -13,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 文档开关未配置时按运行 profile 取默认值：prod 拦截、其它 profile 放行；Nacos 显式配置优先于默认值。
+ * 接口文档只在显式打开时对外：没配置与配成 false 一样拦截，与运行 profile 无关。
  */
 class SensitiveEndpointBlockFilterTest {
 
@@ -22,28 +25,18 @@ class SensitiveEndpointBlockFilterTest {
             new org.springframework.beans.factory.support.StaticListableBeanFactory()
                     .getBeanProvider(com.kellen.security.http.HttpAccessPolicy.class);
 
-    @Test
-    void apiDocsBlockedByDefaultUnderProdProfile() {
-        Outcome outcome = request("/report/v3/api-docs", null, "prod");
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(booleans = false)
+    void apiDocsAreBlockedUnlessExplicitlyEnabled(Boolean configured) {
+        Outcome outcome = request("/report/v3/api-docs", configured);
         assertThat(outcome.forwarded()).isFalse();
         assertThat(outcome.status()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
-    void apiDocsForwardedByDefaultUnderTestProfile() {
-        assertThat(request("/report/v3/api-docs", null, "test").forwarded()).isTrue();
-    }
-
-    @Test
-    void explicitEnableOverridesProdDefault() {
-        assertThat(request("/report/v3/api-docs", true, "prod").forwarded()).isTrue();
-    }
-
-    @Test
-    void explicitDisableOverridesTestDefault() {
-        Outcome outcome = request("/report/v3/api-docs", false, "test");
-        assertThat(outcome.forwarded()).isFalse();
-        assertThat(outcome.status()).isEqualTo(HttpStatus.NOT_FOUND);
+    void apiDocsAreForwardedOnceExplicitlyEnabled() {
+        assertThat(request("/report/v3/api-docs", true).forwarded()).isTrue();
     }
 
     @Test void encodedCustomManagementBaseCannotBypassPublicBlock() {
@@ -58,12 +51,10 @@ class SensitiveEndpointBlockFilterTest {
         }
     }
 
-    private static Outcome request(String path, Boolean apiDocsEnabled, String profile) {
+    private static Outcome request(String path, Boolean apiDocsEnabled) {
         GatewayExposureProperties properties = new GatewayExposureProperties();
         properties.setApiDocsEnabled(apiDocsEnabled);
-        MockEnvironment environment = new MockEnvironment();
-        environment.setActiveProfiles(profile);
-        SensitiveEndpointBlockFilter filter = new SensitiveEndpointBlockFilter(properties, environment, NO_POLICY);
+        SensitiveEndpointBlockFilter filter = new SensitiveEndpointBlockFilter(properties, new MockEnvironment(), NO_POLICY);
 
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.method(org.springframework.http.HttpMethod.GET, java.net.URI.create(path)));
         AtomicBoolean forwarded = new AtomicBoolean();

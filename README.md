@@ -23,6 +23,7 @@
 - 处理浏览器跨域预检请求。
 - 使用 `RequestRateLimiter` 做网关级限流：按登录用户计数，没有登录信息时按来源 IP；限流用的 Redis 出错时回 503，不放行。
 - 按上游服务与泳道熔断，转发有连接与等响应头超时，出错统一回 JSON（1.5.0 起，见「服务间熔断与限流」）。
+- 按名单和比例把登录用户的请求分给灰度实例（1.7.0 起，见「只有一份环境配置、按名单和比例选灰度」）。
 - 从 Nacos 远程 `logging.yml` 读取日志配置。
 - BFF：浏览器经 Keycloak（`github-dev` 域，授权码加 PKCE）登录，会话存 Spring Session（Redis）；转发时 `TokenRelay` 把会话里的访问令牌换成 `Authorization: Bearer`，并去掉 `Cookie` 头，访问令牌到期用刷新令牌续期。
 - 脚本与工具直接带 Bearer 访问令牌：网关校验签发方、受众（`github-api`、`github-mcp`，以及 ai 经令牌交换调 ai-agent 用的 `github-ai-agent`：AgentCard 登记的调用地址是网关）、有效期与 RS256 后原样转发；各服务仍只认自己的受众。
@@ -44,7 +45,7 @@
 
 ## 当前路由
 
-网关在路由前固定拦截自身及后端转发路径中的 Actuator 管理端点，返回 404；只保留根路径 `/actuator/health` 与 liveness/readiness 探针。这一层只按路径拦截，登录与令牌由安全链处理，业务鉴权仍由后端负责。独立管理端口只允许探活和带有效 `actuatorReq` 的 Prometheus GET，其余管理入口固定 404，详见 [监控采集与回滚](docs/fleet-observability.md)。Swagger UI / OpenAPI 在 `prod` profile 默认关闭，其它 profile 默认开启，可通过个人 Nacos `gateway.exposure.api-docs-enabled` 显式控制。此过滤不替代来源白名单、CORS 或后端授权。
+网关在路由前固定拦截自身及后端转发路径中的 Actuator 管理端点，返回 404；只保留根路径 `/actuator/health` 与 liveness/readiness 探针。这一层只按路径拦截，登录与令牌由安全链处理，业务鉴权仍由后端负责。独立管理端口只允许探活和带有效 `actuatorReq` 的 Prometheus GET，其余管理入口固定 404，详见 [监控采集与回滚](docs/fleet-observability.md)。Swagger UI / OpenAPI 默认关闭，`gateway.exposure.api-docs-enabled` 显式设成 `true` 才开（1.7.0 起）：开发机由 kellen-workspace 的启动器用环境变量给，服务器上要临时打开时写在个人 Nacos。此过滤不替代来源白名单、CORS 或后端授权。
 
 当前远程 Nacos `gateway-spring.yaml`（模板在 `../utils/ops/nacos/DEFAULT_GROUP/gateway-spring.yaml`）的默认过滤器与路由：
 
@@ -133,7 +134,7 @@ http://网关地址/report/v3/api-docs
 
 ## 环境由部署时给、管理端口的匿名探针（1.6.0 起）
 
-- 三个 profile 的 Nacos 地址只读 `GITHUB_NACOS_SERVER_ADDR`，命名空间（也就是环境名）只读 `GITHUB_NACOS_NAMESPACE`，都不带默认值，仓库里不再写环境名；`GITHUB_NACOS_DEV_SERVER_ADDR`、`GITHUB_NACOS_DEV_NAMESPACE` 不再读，升级前先把私有引导文件或进程环境里的键名改过来、补上命名空间。同一份制品靠这组变量部署到任意环境：开发机用私有引导文件，服务器与容器用进程环境变量，Kubernetes 用 values 与 Secret。服务器、容器与 Kubernetes 上必须显式给 `APP_ENV=test` 或 `prod`；不给时缺省是 `dev`，那是开发机形态：网关不注册、主端口只监听 `127.0.0.1`，别的机器连不上；其余 Java 服务改用灰度服务名 `<服务名>-canary-<标签>`，按原服务名找不到，没带灰度授权的业务请求一律拒绝，Nacos 的 `local-canary.yaml` 没标就绪时也不注册；`test`、`prod` 没有这些设置，网关在 `prod` 下另外缺省关闭 Swagger UI 与 OpenAPI 文档。`Nacos 地址不带默认值` 一节里“先读 `GITHUB_NACOS_DEV_SERVER_ADDR`”的读取顺序到此为止。
+- 三个 profile 的 Nacos 地址只读 `GITHUB_NACOS_SERVER_ADDR`，命名空间（也就是环境名）只读 `GITHUB_NACOS_NAMESPACE`，都不带默认值，仓库里不再写环境名；`GITHUB_NACOS_DEV_SERVER_ADDR`、`GITHUB_NACOS_DEV_NAMESPACE` 不再读，升级前先把私有引导文件或进程环境里的键名改过来、补上命名空间。同一份制品靠这组变量部署到任意环境：开发机用私有引导文件，服务器与容器用进程环境变量，Kubernetes 用 values 与 Secret。那一版在服务器、容器与 Kubernetes 上必须显式给 `APP_ENV=test` 或 `prod`，缺省的 `dev` 是开发机形态；1.7.0 起只有一份 `prod`，这条到此为止。`Nacos 地址不带默认值` 一节里“先读 `GITHUB_NACOS_DEV_SERVER_ADDR`”的读取顺序到此为止。
 - `com:fleet-observability` 升到 `0.1.6`（utils 2.5.1 那一版的修正：安全头在请求开头写、观测过滤器异步开始后不在接口线程读响应头；其余服务经 utils 早已用上），与 CI 里检出的 utils 提交逐个模块对齐。
 - `com:fleet-identity` 升到 `1.3.0`：可以用 Kubernetes 服务账号令牌向 OpenBao 取证（`fleet.security.identity.openbao.bootstrap=kubernetes`），信任包可以放在私有目录之外。
 - 管理端口（17100）按策略文件的 `fleet.security.http.anonymous-probes` 放行没有证书的 `GET /actuator/health/liveness` 与 `/readiness`，记一条 `anonymous_probe`；缺省关，给 Kubernetes 的探针用。出示了证书的调用方照旧按管理路由核对，Prometheus 等其余路径不变。
@@ -146,13 +147,25 @@ http://网关地址/report/v3/api-docs
 
 ## Nacos 连接信息写回引导配置（1.6.1 起）
 
-Nacos 连接信息写回引导配置（维护者 2026-12-25 定）：dev、test、prod 三个 profile 的 `custom.nacos-ip`、`custom.namespace`、`custom.nacos-username`、`custom.nacos-password` 改成 `${变量:缺省值}`，拉下代码、选好 profile 就能连上，不再靠开发机上的私有文件。每个 profile 只连自己的环境：dev 连 `github-dev`、test 连 `github-test`、prod 连 `github-prod`，账号是该环境的应用账号 `<环境名>-app`；dev 与 test 带口令缺省值，生产环境还没有建、prod 的口令仍由部署给。同名变量 `GITHUB_NACOS_SERVER_ADDR`、`GITHUB_NACOS_NAMESPACE`、`GITHUB_NACOS_USERNAME`、`GITHUB_NACOS_PASSWORD` 照旧可以覆盖（OS 环境变量优先于私有引导文件，私有引导文件优先于缺省值），服务器、容器与 Kubernetes 的部署方式不变。本仓库公开，写进来的地址与口令随之公开，靠的是这台 Nacos 只在内网可达；换地址或口令时 9 个服务一起改，utils 的配置校验会点名漏改的服务。`NacosDevConfigDataOrderTest` 改为核对：什么都没给时三个 profile 各自连到自己环境的缺省值，给了变量或私有文件时照旧以它们为准。生产代码与接口不变，不需要改私有文件，也不需要为这一版重启。回滚：退回 `1.6.0`（utils 的配置校验脚本只认新写法，各仓库与 utils 一起退），没有数据库变更。
+Nacos 连接信息写回引导配置（维护者 2026-12-25 定）：dev、test、prod 三个 profile 的 `custom.nacos-ip`、`custom.namespace`、`custom.nacos-username`、`custom.nacos-password` 改成 `${变量:缺省值}`，拉下代码、选好 profile 就能连上，不再靠开发机上的私有文件。每个 profile 只连自己的环境：dev 连 `github-dev`、test 连 `github-test`、prod 连 `github-prod`，账号是该环境的应用账号 `<环境名>-app`；dev 与 test 带口令缺省值，生产环境还没有建、prod 的口令仍由部署给。同名变量 `GITHUB_NACOS_SERVER_ADDR`、`GITHUB_NACOS_NAMESPACE`、`GITHUB_NACOS_USERNAME`、`GITHUB_NACOS_PASSWORD` 照旧可以覆盖（OS 环境变量优先于私有引导文件，私有引导文件优先于缺省值），服务器、容器与 Kubernetes 的部署方式不变。本仓库公开，写进来的地址与口令随之公开，靠的是这台 Nacos 只在内网可达；换地址或口令时 9 个服务一起改，utils 的配置校验会点名漏改的服务。`NacosDevConfigDataOrderTest` 改为核对：什么都没给时三个 profile 各自连到自己环境的缺省值，给了变量或私有文件时照旧以它们为准。生产代码与接口不变，不需要改私有文件，也不需要为这一版重启。回滚：退回 `1.6.0`（utils 的配置校验脚本只认新写法，各仓库与 utils 一起退），没有数据库变更。三个 profile 从 1.7.0 起并成一份，见下一节。
+
+## 只有一份环境配置、按名单和比例选灰度（1.7.0 起）
+
+维护者 2026-12-26 定：dev、test、prod 三份并成一份，只区分正常与灰度。
+
+- 引导配置只剩 `application.yml` 与 `application-prod.yml`，缺省 profile 就是 `prod`；`application-dev.yml`、`application-test.yml` 删除，再写 `APP_ENV=dev` 或 `test` 会启动失败。连的还是原来 dev 那一套环境，四项缺省值与覆盖用的变量不变；私有引导文件改名为 `config/application-prod.yml`。
+- 谁走灰度由网关按 Nacos `canary.yaml` 判断：登录名在名单里，或用户编号落在比例内。判断的代码与各服务共用一份（`com:traffic-canary:0.2.0`），名单与比例推送后不用重启。被选中的请求带一张签给目标服务的短时凭据：目标有灰度实例就去灰度实例，一个都没起来时回 503 JSON（`C0001`），不悄悄换成正常实例；目标没有灰度实例的照常去正常实例，凭据照带，由它再往下传。规则、开关顺序与排查见 utils 的 `docs/ai-coding/CANARY_SPEC.md`。
+- 客户端自己带来的灰度凭据一律删掉，不再回 403；直接写到灰度实例名上的路由照旧回 403。
+- 删掉开发机专用的那一套：本机请求默认走灰度（`LocalCanaryIngress`）、Nacos `local-canary.yaml`、`traffic.governance.canary.routes` 映射。
+- Swagger UI 与 OpenAPI 文档改成默认关闭，不再按 profile 放行。
+- 开发机的三处差别（只监听 `127.0.0.1`、不注册到 Nacos、开放接口文档）由 kellen-workspace 的启动器用环境变量给，不写在仓库的 yaml 里。
+- 这一版要和 utils 2.7.0、各服务同一批版本，以及 Nacos 的 `canary.yaml`、`traffic-governance.yaml` 一起换。回滚也一起退：退回 `1.6.2`，恢复这两份 Nacos 配置。没有数据库变更。
 
 ## 服务镜像
 
 `ci.yml` 的 `Service Image` 任务调用 utils 的可复用工作流 `service-image.yml`，把这个仓库构建成镜像，并核对镜像配置、证书能不能并入信任库、应用取不到 Nacos 配置时会不会明确失败。推送到 `main` 才发布到 GHCR（`linux/amd64` 与 `linux/arm64`，带物料清单与签名的来源证明），拉取请求和手动触发不发布。标签、按摘要引用和核对签名的办法见 utils 的 `ops/image/README.md`。
 
-同一个镜像可以部署到任意环境。三个 profile 的引导配置随 jar 进了镜像，所以镜像里带着连 Nacos 的缺省值，其中有开发、测试环境应用账号的口令，没有生产环境的。部署不靠这些缺省值，`APP_ENV`、`GITHUB_NACOS_*` 等变量都在部署时给：服务器上用 utils 的 `ops/compose/services`，Kubernetes 用 utils 的 `ops/k8s/fleet`。
+同一个镜像可以部署到任意环境。引导配置随 jar 进了镜像，所以镜像里带着连 Nacos 的缺省值，其中有应用账号的口令。部署不靠这些缺省值，`APP_ENV`、`GITHUB_NACOS_*` 等变量都在部署时给：服务器上用 utils 的 `ops/compose/services`，Kubernetes 用 utils 的 `ops/k8s/fleet`。
 
 根目录原来的 `Dockerfile` 已删除：它以 root 运行，基础镜像没有锁定摘要。
 
@@ -197,7 +210,7 @@ curl -sS "http://<NACOS_ADDR>/nacos/v3/client/cs/config?dataId=gateway-spring.ya
 
 启动本地网关：
 
-在 gateway 仓库根目录启动。默认 profile 为 `dev`，Nacos 的地址、命名空间、账号、口令取 `application-dev.yml` 里的缺省值，不需要私有文件。要换成别的值时用同名的 `GITHUB_NACOS_*` 变量覆盖：OS 环境变量优先，其次是本机私有引导文件 `config/application-dev.yml`（也可用 `.yaml`，旧的 `.properties` 仍兼容；权限 `0600`，已忽略）。无需修改 `application.yml` 或预先 export。IDE working directory 也设为本仓库根目录。三个 profile 各连各的环境：`dev` 连 `github-dev`，`test` 连 `github-test`，`prod` 连 `github-prod`（生产环境还没有建，口令不带缺省值，不给时启动失败）；`test`/`prod` 不读取 dev 私有文件。变量设成空串不算没提供：不报错、也不用缺省值，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
+在 gateway 仓库根目录启动。缺省 profile 就是唯一的 `prod`，Nacos 的地址、命名空间、账号、口令取 `application-prod.yml` 里的缺省值，不需要私有文件。要换成别的值时用同名的 `GITHUB_NACOS_*` 变量覆盖：OS 环境变量优先，其次是本机私有引导文件 `config/application-prod.yml`（也可用 `.yaml` 或 `.properties`；权限 `0600`，已忽略）。无需修改 `application.yml` 或预先 export。IDE working directory 也设为本仓库根目录。下面两条命令起来的网关与服务器上一样：监听全部网卡、注册到 Nacos、不开接口文档；要与 IDEA 里一样，加上 `SERVER_ADDRESS=127.0.0.1`、`SPRING_CLOUD_NACOS_DISCOVERY_REGISTER_ENABLED=false`、`GATEWAY_EXPOSURE_API_DOCS_ENABLED=true`。变量设成空串不算没提供：不报错、也不用缺省值，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
 
 ```bash
 ./gradlew bootRun
@@ -208,16 +221,6 @@ curl -sS "http://<NACOS_ADDR>/nacos/v3/client/cs/config?dataId=gateway-spring.ya
 ```bash
 java -jar build/libs/gateway.jar
 ```
-
-### dev 本机灰度入口
-
-IDEA 使用 `dev` 启动时，网关只监听本机回环地址。普通本机请求不必携带灰度授权：网关按共享的
-`local-canary.tag` 签一个短时路由授权，转给已注册的灰度实例；`Authorization`、来源租户及其它业务头原样交给后端校验。
-共享配置未就绪、签名密钥或标签不合法、缺少映射或灰度实例未启动时直接返回不可用，不回落稳定实例。
-
-默认本机路由只在 `dev` 且未同时启用 `test` / `prod` 时生效，并要求监听端、对端和 `Host` 都是回环地址，
-浏览器 `Origin` 如存在也必须是回环来源；带 `Forwarded` / `X-Forwarded-*` 头的请求不签发默认授权。
-显式传入的灰度授权仍按原规则校验，错误授权不会被默认授权替换。`test`、`prod` 的路由行为不变。
 
 ## 本地访问注意
 

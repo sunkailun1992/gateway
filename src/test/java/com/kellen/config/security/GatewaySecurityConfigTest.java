@@ -1,5 +1,6 @@
 package com.kellen.config.security;
 
+import com.kellen.traffic.CanaryGrant;
 import com.nimbusds.jose.JWSAlgorithm;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
@@ -63,7 +64,9 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.cloud.gateway.server.webflux.default-filters[0]=TokenRelay",
         "spring.cloud.gateway.server.webflux.default-filters[1]=RemoveRequestHeader=Cookie",
         "gateway.exposure.api-docs-enabled=true", "springdoc.api-docs.enabled=true", "springdoc.swagger-ui.enabled=true",
-        "springdoc.swagger-ui.csrf.enabled=true", "gateway.oauth2.token-endpoint.response-timeout=1s"})
+        "springdoc.swagger-ui.csrf.enabled=true", "gateway.oauth2.token-endpoint.response-timeout=1s",
+        "traffic.governance.canary.enabled=true", "traffic.governance.canary.tag=gray",
+        "traffic.governance.canary.services=ai", "traffic.governance.canary.users=fixture-user"})
 @ActiveProfiles("exposure-it")
 @Import(InMemoryWebSessionConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
@@ -72,6 +75,9 @@ class GatewaySecurityConfigTest {
     private static final FakeKeycloak KEYCLOAK = FakeKeycloak.get();
 
     private static final MockWebServer DOWNSTREAM = downstream();
+
+    /** ai 的灰度实例；它的正常实例就是 {@link #DOWNSTREAM}。 */
+    private static final MockWebServer AI_CANARY = downstream();
 
     private static final String SESSION = "__Host-SESSION";
 
@@ -93,11 +99,21 @@ class GatewaySecurityConfigTest {
         registry.add(route + ".uri", () -> "http://127.0.0.1:" + DOWNSTREAM.getPort());
         registry.add(route + ".predicates[0]", () -> "Path=/report/**");
         registry.add(route + ".filters[0]", () -> "StripPrefix=1");
+        String balanced = "spring.cloud.gateway.server.webflux.routes[1]";
+        registry.add(balanced + ".id", () -> "ai");
+        registry.add(balanced + ".uri", () -> "lb://ai");
+        registry.add(balanced + ".predicates[0]", () -> "Path=/api/**");
+        String discovery = "spring.cloud.discovery.client.simple.instances.";
+        registry.add(discovery + "ai[0].uri", () -> "http://127.0.0.1:" + DOWNSTREAM.getPort());
+        registry.add(discovery + "ai-canary-gray[0].uri", () -> "http://127.0.0.1:" + AI_CANARY.getPort());
+        registry.add("traffic.governance.canary.signing-key",
+                () -> Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]));
     }
 
     @AfterAll
     static void stop() throws Exception {
         DOWNSTREAM.shutdown();
+        AI_CANARY.shutdown();
     }
 
     @BeforeEach
@@ -154,6 +170,19 @@ class GatewaySecurityConfigTest {
         assertThat(relayed.getPath()).isEqualTo("/current");
         assertThat(relayed.getHeader(HttpHeaders.AUTHORIZATION)).isEqualTo("Bearer " + login.accessToken());
         assertThat(relayed.getHeader(HttpHeaders.COOKIE)).isNull();
+    }
+
+    /** 浏览器登录的人也按登录名选灰度，与带 Bearer 令牌进来是同一套规则；访问令牌照样由 TokenRelay 换上。 */
+    @Test
+    void sessionUserOnTheCanaryListReachesTheCanaryInstance() throws Exception {
+        Login login = login();
+        client.get().uri("/api/current").cookie(SESSION, login.session()).accept(MediaType.APPLICATION_JSON).exchange()
+                .expectStatus().isOk();
+        RecordedRequest relayed = AI_CANARY.takeRequest(5, TimeUnit.SECONDS);
+        assertThat(relayed).isNotNull();
+        assertThat(relayed.getHeader(HttpHeaders.AUTHORIZATION)).isEqualTo("Bearer " + login.accessToken());
+        assertThat(relayed.getHeader(CanaryGrant.HEADER)).startsWith("v1.ai.gray.");
+        assertThat(DOWNSTREAM.takeRequest(0, TimeUnit.MILLISECONDS)).isNull();
     }
 
     @Test

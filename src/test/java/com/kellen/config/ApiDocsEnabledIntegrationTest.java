@@ -14,7 +14,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 文档开启（等同 dev/test 默认）时，Swagger 聚合与后端文档照常可用，Actuator 仍然不对外。
+ * 显式打开文档（开发机的启动器就是这么给的）时，Swagger 聚合与后端文档可用，Actuator 仍然不对外。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"gateway.exposure.api-docs-enabled=true",

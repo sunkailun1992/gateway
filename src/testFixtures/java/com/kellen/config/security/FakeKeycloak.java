@@ -166,6 +166,18 @@ public final class FakeKeycloak {
     }
 
     /**
+     * 指定令牌主体与登录名的有效 Bearer 访问令牌：网关按登录名和主体决定谁走灰度。
+     *
+     * @param subject   令牌主体（{@code sub}）
+     * @param loginName 登录名（{@code preferred_username}，Keycloak 的 profile 作用域写入）
+     * @return 令牌原文
+     */
+    public String bearerTokenFor(String subject, String loginName) {
+        return sign(new JWTClaimsSet.Builder(bearerClaims("github-api")).subject(subject).claim("preferred_username", loginName).build(),
+                JWSAlgorithm.RS256);
+    }
+
+    /**
      * 用同一把 RSA 密钥、但不是 RS256 的算法签的 Bearer 令牌（只收 RS256 时应拒绝）。
      *
      * @param algorithm 签名算法，如 RS512

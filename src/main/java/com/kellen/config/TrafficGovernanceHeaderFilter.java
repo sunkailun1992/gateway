@@ -21,16 +21,14 @@ import java.util.regex.PatternSyntaxException;
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
 public class TrafficGovernanceHeaderFilter implements WebFilter {
 
-    static final String CANARY_GRANTS_ATTRIBUTE =
-            TrafficGovernanceHeaderFilter.class.getName() + ".canaryGrants";
-
     /**
      * 事务令牌头（服务身份第三期），照抄 utils 的 {@code com.kellen.security.txn.TxnTokens#HTTP_HEADER}：网关不依赖 utils。
-     * 事务令牌只由服务向令牌服务申请、在服务之间传递；客户端带进来的不转发，不分路由，也不看流量治理开关与灰度授权。
+     * 事务令牌只由服务向令牌服务申请、在服务之间传递；客户端带进来的不转发，不分路由，也不看流量治理开关。
      * {@link HttpHeaders} 的头名不分大小写，删一次就删掉全部写法。
      */
     static final String TXN_TOKEN_HEADER = "Txn-Token";
 
+    /** 灰度相关的头，含路由凭据：凭据只由 {@link CanaryRoutingFilter} 与各服务自己签，客户端带进来的一律不算数。 */
     private static final List<String> GRAY_HEADERS = List.of(
             "X-Canary-Tag", "X-Canary-Weight", "canary.tag", "traffic.weight",
             "dubbo-tag", "dubbo.tag", "dubbo.force.tag", CanaryGrant.HEADER);
@@ -48,19 +46,13 @@ public class TrafficGovernanceHeaderFilter implements WebFilter {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         GatewayTrafficGovernanceProperties.Request config = properties.getRequest();
-        ServerHttpRequest request = exchange.getRequest();
-        List<String> grants = request.getHeaders().get(CanaryGrant.HEADER);
-        if (grants != null) {
-            exchange.getAttributes().put(CANARY_GRANTS_ATTRIBUTE, List.copyOf(grants));
-        }
-
-        ServerHttpRequest mutatedRequest = request.mutate().headers(headers -> {
+        ServerHttpRequest mutatedRequest = exchange.getRequest().mutate().headers(headers -> {
             headers.remove(TXN_TOKEN_HEADER);
             GRAY_HEADERS.forEach(headers::remove);
             removeDefaultHeaders(headers, config);
             removeConfiguredHeader(headers, config.getCanaryTagHeader());
             removeConfiguredHeader(headers, config.getCanaryWeightHeader());
-            if (grants == null && properties.isEnabled()) {
+            if (properties.isEnabled()) {
                 setDefault(headers, config.getReleaseVersionHeader(), config.getDefaultReleaseVersion(), config);
                 setDefault(headers, config.getLaneHeader(), config.getDefaultLane(), config);
             }
@@ -68,7 +60,7 @@ public class TrafficGovernanceHeaderFilter implements WebFilter {
         return chain.filter(exchange.mutate().request(mutatedRequest).build());
     }
 
-    /** 隐式本机灰度授权与显式授权共用同一治理头清理规则，业务头不得移除。 */
+    /** 删掉版本与泳道头，业务头不动：入站时一律删；走灰度的请求还要删掉这里补上的缺省值，由 {@link CanaryRoutingFilter} 调用。 */
     static void removeDefaultHeaders(HttpHeaders headers, GatewayTrafficGovernanceProperties.Request config) {
         headers.remove("X-Release-Version");
         headers.remove("X-Traffic-Lane");

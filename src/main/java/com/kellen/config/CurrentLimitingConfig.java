@@ -10,16 +10,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
-import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
-import org.springframework.security.oauth2.core.oidc.StandardClaimNames;
-import org.springframework.security.oauth2.core.oidc.user.OidcUser;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.util.StringUtils;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.net.InetSocketAddress;
-import java.security.Principal;
 import java.util.List;
 
 /**
@@ -51,7 +45,7 @@ public class CurrentLimitingConfig {
     @Bean
     public KeyResolver userKeyResolver() {
         return exchange -> exchange.getPrincipal()
-                .flatMap(principal -> Mono.justOrEmpty(subject(principal)))
+                .flatMap(principal -> Mono.justOrEmpty(SignedInUser.of(principal).subject()))
                 .map(subject -> USER + subject)
                 .switchIfEmpty(Mono.fromSupplier(() -> IP + clientAddress(exchange)))
                 .doOnNext(key -> exchange.getAttributes().put(GatewayErrorHandler.RATE_LIMIT_KEY, key));
@@ -70,20 +64,6 @@ public class CurrentLimitingConfig {
                                              @Qualifier(RedisRateLimiter.REDIS_SCRIPT_NAME) RedisScript<List<Long>> script,
                                              ConfigurationService configurationService) {
         return new FailClosedRedisRateLimiter(redisTemplate, script, configurationService);
-    }
-
-    /**
-     * 令牌主体：Bearer 请求取访问令牌的 {@code sub}，浏览器会话取 OIDC 登录用户的 {@code sub}；匿名或其它认证方式没有。
-     */
-    private static String subject(Principal principal) {
-        Object subject = null;
-        if (principal instanceof JwtAuthenticationToken bearer) {
-            subject = bearer.getToken().getSubject();
-        } else if (principal instanceof OAuth2AuthenticationToken session) {
-            subject = session.getPrincipal() instanceof OidcUser user ? user.getSubject()
-                    : session.getPrincipal().getAttributes().get(StandardClaimNames.SUB);
-        }
-        return subject != null && StringUtils.hasText(subject.toString()) ? subject.toString() : null;
     }
 
     private static String clientAddress(ServerWebExchange exchange) {

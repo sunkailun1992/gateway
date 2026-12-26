@@ -21,6 +21,7 @@
 - 对外 CORS 策略由网关统一产生；通过响应标头扩展点移除下游的 `Access-Control-*` 后再合并，避免重复及下游覆盖凭证策略，后端直连 CORS 配置保留。
 - 使用 `RequestRateLimiter` 做网关级限流：按登录用户计数，没有登录信息时按来源 IP；限流用的 Redis 出错或超时回 503，不放行。
 - 按上游服务与泳道熔断，转发设连接与等响应头超时，出错统一回 JSON（1.5.0 起，见下文「超时、熔断与出错响应」）。
+- 按名单和比例把登录用户的请求分给灰度实例（1.7.0 起，见下文「灰度选路」）。
 - 使用 OpenAPI Starter 聚合 OpenAPI3 文档。
 - 在路由与端点分发前收敛 Actuator 与 OpenAPI 文档的公网暴露面（`SensitiveEndpointBlockFilter`）。
 - 从 Nacos 远程 `logging.yml` 读取日志配置。
@@ -115,9 +116,19 @@
 | 转发后连接断开、上游证书不受信任 | 502 | C0001 | 同上 | 不带，免得客户端重发写请求 |
 | 等响应头超时 | 504 | B0100 | 处理超时，请稍后再试 | 不带 |
 
-- 429 与 503 都带 `Cache-Control: no-store`。灰度没有实例时的 503、身份不符时的 502 保持原样；开了 `spring.cloud.loadbalancer.use404` 时没有实例是 404，也不改写。
+- 429 与 503 都带 `Cache-Control: no-store`。灰度没有实例时也按“没有可用实例”回 503 JSON（1.7.0 起）；身份不符时的 502 保持原样；开了 `spring.cloud.loadbalancer.use404` 时没有实例是 404，也不改写。
 - Redis 不可用按来源计数 `fleet.gateway.redis.unavailable{source=rate_limiter|session}`，启动时就以 0 登记；告警 `FleetGatewayRedisUnavailable` 看的就是它。
 - 认不得的异常、已经开始写的响应原样往后交，不改写。
+
+## 灰度选路
+
+1.7.0 起，规则与各服务共用一份：Nacos `canary.yaml`，判断在 `com:traffic-canary` 的 `CanaryPolicy`。怎么选人、怎么开关见 utils `docs/ai-coding/CANARY_SPEC.md`，这里只写网关要守的：
+
+- 选人只看两样，都取自已经校验过的登录身份：登录名（`preferred_username`）与用户编号（`sub`），会话与 Bearer 一样取（`SignedInUser`，限流也用它）。不看租户、角色，也不查业务上下文。没登录的一律走正常实例。
+- `TrafficGovernanceHeaderFilter` 在路由匹配之前删掉客户端带来的灰度凭据与治理头，客户端不能自己选。
+- `CanaryRoutingFilter` 排在选实例（`ReactiveLoadBalancerClientFilter`）之前：被选中的请求带上签给目标服务的凭据，目标有灰度实例时把 `lb://<服务>` 换成 `lb://<服务>-canary-<标签>`。灰度实例一个都没起来时回 503，不回落。路由直接写成灰度实例名的回 403。
+- 上游身份照旧按路由本身的服务名核对（灰度实例出示的是同一个服务身份），熔断按“服务 + 泳道”分开算。
+- 每个能走灰度的请求记一条 `traffic.route.decision`；目标服务没有灰度版本、请求也没被选中时不记。
 
 ## 日志规范
 
@@ -143,7 +154,7 @@
 - 网关不再维护自写 `/swagger-resources` Controller。
 - 网关使用 Springdoc 官方 Swagger UI 做文档聚合，聚合服务列表只放 Nacos `gateway-spring.yaml`，不放本地配置副本。
 - Swagger UI 统一访问入口是 `/swagger-ui/index.html`。
-- 经网关访问文档受 `gateway.exposure.api-docs-enabled` 控制：不配置时 `prod` profile 返回 404，`dev`、`test` 放行；验证文档路径前先确认目标环境的取值。
+- 经网关访问文档受 `gateway.exposure.api-docs-enabled` 控制：只有显式设成 `true` 才放行，没配置时返回 404（1.7.0 起，不再按 profile 区分）。开发机由 kellen-workspace 的启动器打开；验证文档路径前先确认目标环境的取值。
 - 各服务原始 OpenAPI 入口仍是 `/v3/api-docs`。
 - 当前 `user` 服务文档地址配置为 `/user/v3/api-docs`。
 - 当前 `message` 服务文档地址配置为 `/message/v3/api-docs`。

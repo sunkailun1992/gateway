@@ -55,12 +55,12 @@ jobs:
         with:
           repository: sunkailun1992/utils
           # Match the exact fleet module versions in build.gradle when utils main advances.
-          ref: 57ac60e1e92875c098aada707343b862e70fb1b6 # utils 2.6.1: fleet-observability 0.1.6 / fleet-identity 1.3.1 / fleet-resilience 1.0.0 / fleet-test-support 1.1.0 / privacy extension 0.1.3
+          ref: 7e7779ea4620076b3f667f3d9252e0e663a06b34 # utils 2.7.0: traffic-canary 0.2.0 / fleet-observability 0.1.6 / fleet-identity 1.3.1 / fleet-resilience 1.0.0 / fleet-test-support 1.1.0 / privacy extension 0.1.3
           path: .ci-utils
 
       - name: Publish fleet modules to Maven Local
         working-directory: .ci-utils
-        run: ./gradlew -q :fleet-observability:publishToMavenLocal :fleet-identity:publishToMavenLocal :fleet-resilience:publishToMavenLocal :fleet-test-support:publishToMavenLocal
+        run: ./gradlew -q :traffic-canary:publishToMavenLocal :fleet-observability:publishToMavenLocal :fleet-identity:publishToMavenLocal :fleet-resilience:publishToMavenLocal :fleet-test-support:publishToMavenLocal
 
       - name: Publish rpc-api to Maven Local
         working-directory: .ci-rpc-api
@@ -120,10 +120,10 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sunkailun1992/utils/.github/workflows/service-image.yml@57ac60e1e92875c098aada707343b862e70fb1b6
+    uses: sunkailun1992/utils/.github/workflows/service-image.yml@7e7779ea4620076b3f667f3d9252e0e663a06b34
     with:
       service: gateway
       # utils-ref 与上面 @ 后面的是同一个提交；rpc-api-ref 与 build-test-security 检出的相同。
-      utils-ref: 57ac60e1e92875c098aada707343b862e70fb1b6
+      utils-ref: 7e7779ea4620076b3f667f3d9252e0e663a06b34
       rpc-api-ref: 8021adbcae7cf1c8c1bd157bf57d482c6fa439ac # com:rpc-api 1.0.9
       push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
