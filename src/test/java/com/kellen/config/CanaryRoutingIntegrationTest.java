@@ -135,6 +135,20 @@ class CanaryRoutingIntegrationTest {
         assertThat(STABLE.receivedRequests()).isEmpty();
     }
 
+    /** 查询串里没有编码的 {@code =} 与 {@code []}（Base64 签名、数组参数）是合法写法：走灰度的人和别人一样能用，内容一字不改。 */
+    @Test
+    void reservedCharactersLeftUnencodedInTheQueryAreForwardedAsTheyAre() {
+        for (String user : new String[]{BOB, ALICE}) {
+            client(user).get().uri(URI.create("http://127.0.0.1:" + port + "/report/current?sign=YWJjZA==&ids[]=1&ids[]=2"))
+                    .exchange().expectStatus().isOk();
+        }
+
+        for (StubBackend backend : new StubBackend[]{STABLE, CANARY}) {
+            assertThat(backend.receivedRequests()).singleElement()
+                    .satisfies(request -> assertThat(request.target()).isEqualTo("/current?sign=YWJjZA==&ids[]=1&ids[]=2"));
+        }
+    }
+
     @Test
     void everyoneElseReachesTheStableInstanceWithoutClientGovernanceHeaders() {
         client(BOB).get().uri("/report/current")

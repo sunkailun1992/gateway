@@ -153,13 +153,13 @@ Nacos 连接信息写回引导配置（维护者 2026-12-25 定）：dev、test�
 
 维护者 2026-12-26 定：dev、test、prod 三份并成一份，只区分正常与灰度。
 
-- 引导配置只剩 `application.yml` 与 `application-prod.yml`，缺省 profile 就是 `prod`；`application-dev.yml`、`application-test.yml` 删除，再写 `APP_ENV=dev` 或 `test` 会启动失败。连的还是原来 dev 那一套环境，四项缺省值与覆盖用的变量不变；私有引导文件改名为 `config/application-prod.yml`。
+- 引导配置只剩 `application.yml` 与 `application-prod.yml`，缺省 profile 就是 `prod`；`application-dev.yml`、`application-test.yml` 删除，再写 `APP_ENV=dev` 或 `test` 会启动失败。连的还是原来 dev 那一套环境，四项缺省值与覆盖用的变量不变；私有引导文件 `config/application-dev.yml` 不再需要，移走。
 - 谁走灰度由网关按 Nacos `canary.yaml` 判断：登录名在名单里，或用户编号落在比例内。判断的代码与各服务共用一份（`com:traffic-canary:0.2.0`），名单与比例推送后不用重启。被选中的请求带一张签给目标服务的短时凭据：目标有灰度实例就去灰度实例，一个都没起来时回 503 JSON（`C0001`），不悄悄换成正常实例；目标没有灰度实例的照常去正常实例，凭据照带，由它再往下传。规则、开关顺序与排查见 utils 的 `docs/ai-coding/CANARY_SPEC.md`。
 - 客户端自己带来的灰度凭据一律删掉，不再回 403；直接写到灰度实例名上的路由照旧回 403。
 - 删掉开发机专用的那一套：本机请求默认走灰度（`LocalCanaryIngress`）、Nacos `local-canary.yaml`、`traffic.governance.canary.routes` 映射。
 - Swagger UI 与 OpenAPI 文档改成默认关闭，不再按 profile 放行。
 - 开发机的三处差别（只监听 `127.0.0.1`、不注册到 Nacos、开放接口文档）由 kellen-workspace 的启动器用环境变量给，不写在仓库的 yaml 里。
-- 这一版要和 utils 2.7.0、各服务同一批版本，以及 Nacos 的 `canary.yaml`、`traffic-governance.yaml` 一起换。回滚也一起退：退回 `1.6.2`，恢复这两份 Nacos 配置。没有数据库变更。
+- 这一版要和 utils 2.7.0、各服务同一批版本，以及 Nacos 的 `canary.yaml`、`traffic-governance.yaml` 一起换。回滚也一起退：退回 `1.6.2`，恢复这两份 Nacos 配置，移走的私有引导文件放回去。没有数据库变更。
 
 ## 服务镜像
 
@@ -210,7 +210,7 @@ curl -sS "http://<NACOS_ADDR>/nacos/v3/client/cs/config?dataId=gateway-spring.ya
 
 启动本地网关：
 
-在 gateway 仓库根目录启动。缺省 profile 就是唯一的 `prod`，Nacos 的地址、命名空间、账号、口令取 `application-prod.yml` 里的缺省值，不需要私有文件。要换成别的值时用同名的 `GITHUB_NACOS_*` 变量覆盖：OS 环境变量优先，其次是本机私有引导文件 `config/application-prod.yml`（也可用 `.yaml` 或 `.properties`；权限 `0600`，已忽略）。无需修改 `application.yml` 或预先 export。IDE working directory 也设为本仓库根目录。下面两条命令起来的网关与服务器上一样：监听全部网卡、注册到 Nacos、不开接口文档；要与 IDEA 里一样，加上 `SERVER_ADDRESS=127.0.0.1`、`SPRING_CLOUD_NACOS_DISCOVERY_REGISTER_ENABLED=false`、`GATEWAY_EXPOSURE_API_DOCS_ENABLED=true`。变量设成空串不算没提供：不报错、也不用缺省值，Nacos 客户端回落到 127.0.0.1:8848，所以私有文件与环境里不要留空的地址键。
+在 gateway 仓库根目录启动。缺省 profile 就是唯一的 `prod`，Nacos 的地址、命名空间、账号、口令取 `application-prod.yml` 里的缺省值，不需要私有文件。要换成别的值时用同名的 `GITHUB_NACOS_*` 进程环境变量覆盖，不再建私有的 `config/application-*.yml`。无需修改 `application.yml`。IDE working directory 也设为本仓库根目录。下面两条命令起来的网关与服务器上一样：监听全部网卡、注册到 Nacos、不开接口文档；要与 IDEA 里一样，加上 `SERVER_ADDRESS=127.0.0.1`、`SPRING_CLOUD_NACOS_DISCOVERY_REGISTER_ENABLED=false`、`GATEWAY_EXPOSURE_API_DOCS_ENABLED=true`。变量设成空串不算没提供：不报错、也不用缺省值，Nacos 客户端回落到 127.0.0.1:8848，所以环境里不要留空的地址键。
 
 ```bash
 ./gradlew bootRun

@@ -97,8 +97,9 @@ public class CanaryRoutingFilter implements GlobalFilter, Ordered {
         if (!route.canary()) {
             return chain.filter(marked);
         }
+        // 只换主机名，路径与查询串原样照转：查询串里有没编码的 =、[、] 也合法，不能在这里校验或重新编码。
         exchange.getAttributes().put(GATEWAY_REQUEST_URL_ATTR,
-                UriComponentsBuilder.fromUri(target).host(route.discoveryName()).build(true).toUri());
+                URI.create(UriComponentsBuilder.fromUri(target).host(route.discoveryName()).build().toUriString()));
         return chain.filter(marked).doOnError(NotFoundException.class, missing ->
                 TrafficRouteObservation.record(ingress, "gateway", CanaryRules.CANARY_LANE, "unavailable"));
     }
