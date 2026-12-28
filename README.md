@@ -11,7 +11,7 @@
 - Spring Cloud：`2025.1.5`
 - Spring Cloud Alibaba：`2025.1.0.0`
 - Nacos Client：`3.3.0`
-- Gradle Wrapper：`9.9.1`
+- Gradle Wrapper：`9.9.4`
 - 配置中心：Nacos SDK `<NACOS_SDK_ADDR>`，当前应用端口 `8848`；控制台端口 `18080`
 - Nacos namespace ID：`github-dev`
 

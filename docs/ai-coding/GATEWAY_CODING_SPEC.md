@@ -8,7 +8,7 @@
 - Spring Cloud Alibaba 2025.1.0.0
 - Nacos Client 3.3.0
 - Spring Cloud Gateway 5（`spring-cloud-starter-gateway-server-webflux`）
-- Gradle Wrapper 9.9.1
+- Gradle Wrapper 9.9.4
 
 ## 服务边界
 
