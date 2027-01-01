@@ -12,7 +12,7 @@ plugins {
  * 项目基础信息
  */
 group = 'com.gateway'
-version = '1.7.0'
+version = '1.7.1'
 description = 'gateway'
 
 def privateMavenUrl = providers.gradleProperty('privateMavenUrl')
@@ -84,6 +84,8 @@ bootJar {
 
 test {
     useJUnitPlatform()
+    // 随机端口只绑回环地址：绑全部网卡时，本机别的程序若绑了同号的回环端口，会把用例的请求接走（2027-01-01 遇到过）。
+    systemProperty 'server.address', '127.0.0.1'
     doFirst { systemProperty 'fleet.test.classpath', sourceSets.test.runtimeClasspath.asPath }
 }
 

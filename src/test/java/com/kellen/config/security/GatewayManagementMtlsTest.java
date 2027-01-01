@@ -28,6 +28,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -216,8 +217,9 @@ class GatewayManagementMtlsTest {
         return tls;
     }
 
+    /** 在回环地址上挑：管理端口只绑回环，在全部网卡上挑到的号，回环上可能已被本机别的程序占着。 */
     private static int freePort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             return socket.getLocalPort();
         } catch (IOException e) {
             throw new IllegalStateException(e);
